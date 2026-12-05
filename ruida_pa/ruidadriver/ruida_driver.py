@@ -26,7 +26,11 @@ from ruida_pa.rpascript.encoding import (
 )
 from ruida_pa.rpascript.interpreter import ScriptParser
 from ruida_pa.ruidadriver.rd_session import RdSession
-from ruida_pa.ruidadriver.rd_gluescript import GlueScript, JobRunningError
+from ruida_pa.rpascript.gluescript import (
+    GlueScript,
+    JobRunningError,
+    REGISTRY_METHODS,
+)
 from ruida_pa.ruidadriver.rd_status import RdStatusEvent
 from ruida_pa.ruidadriver.rd_transport import RdTransport, _resolve_network_host
 
@@ -67,12 +71,17 @@ class StatusDict(TypedDict, total=False):
     TRANSPORT: tuple[str, str]
 
 
-class RdDriver(GlueScript):
+class RdDriver:
     """Ruida Driver Layer (L6) — script interpretation and background execution.
 
     Manages script execution via a background daemon thread, with queued
     command transmission, connection-aware retry, and status/reply event
     forwarding to registered application listeners.
+
+    Composes a :class:`~ruida_pa.rpascript.gluescript.GlueScript` instance
+    (``self._gluescript``) for high-level job scripting. Every public
+    GlueScript method is delegated to it, so the job-authoring API is
+    available directly on the driver.
 
     Usage::
         driver = RdDriver()
@@ -122,7 +131,8 @@ class RdDriver(GlueScript):
 
     def __init__(self) -> None:
         """Initialize RdDriver. No session yet — call connect() to connect."""
-        super().__init__()
+        self._gluescript = GlueScript()
+        self._gluescript._live_sender = self
         self._session: RdSession | None = None
         self._script_queue: queue.Queue = queue.Queue()
         self._runner_thread: threading.Thread | None = None
@@ -147,6 +157,41 @@ class RdDriver(GlueScript):
             "ENABLE_BLOCK_CUTTING State:OFF",
         ]
         self._tail_script: list[str] = []
+
+    # ---- GlueScript composition (delegation) ----
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward attribute reads to the composed GlueScript instance.
+
+        Handles GlueScript state not explicitly mirrored on RdDriver (e.g.
+        ``_job_complete``, ``_layer_attributes``, ``_layer_actions``,
+        ``max_cut_speed``, and the ``job_complete`` property). Only called
+        for attributes missing from the driver's own namespace.
+        """
+        gluescript = self.__dict__.get("_gluescript")
+        if gluescript is not None:
+            return getattr(gluescript, name)
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}"
+        )
+
+    @property
+    def gluescript(self) -> list[str]:
+        """The generated high-level gluescript transcript (delegated)."""
+        return self._gluescript.gluescript
+
+    @gluescript.setter
+    def gluescript(self, value: list[str]) -> None:
+        self._gluescript.gluescript = value
+
+    @property
+    def rpascript(self) -> list[str]:
+        """The assembled low-level rpascript transcript (delegated)."""
+        return self._gluescript.rpascript
+
+    @rpascript.setter
+    def rpascript(self, value: list[str]) -> None:
+        self._gluescript.rpascript = value
 
     def _build_status_map(self) -> None:
         """Build address resolution maps from _PING_SCRIPT, _QUERY_SCRIPT,
@@ -905,6 +950,7 @@ class RdDriver(GlueScript):
             RuntimeError: If script runner is not started.
             JobRunningError: If the controller is running a job.
         """
+        self._assert_job_not_running()
         self._queue_script(script, auto_checksum)
 
     def cancel_script(self) -> None:
@@ -976,6 +1022,15 @@ class RdDriver(GlueScript):
             return bool(
                 self._decoded_values.get(0x0400, 0)
                 & rdap.MACHINE_STATUS_JOB_RUNNING[0]
+            )
+
+    def _assert_job_not_running(self) -> None:
+        """Raise JobRunningError if the controller is running a job."""
+        if self._job_running():
+            allowed = ", ".join(sorted(GlueScript.JOB_CONTROL_COMMANDS))
+            raise JobRunningError(
+                f"Cannot run gluescript command while a job is running. "
+                f"Only job-control commands are allowed: {allowed}"
             )
 
     # ---- Properties ----
@@ -1084,8 +1139,9 @@ class RdDriver(GlueScript):
             RuntimeError: If ``job`` is None and no gluescript has been staged
                 via ``stage_gluescript()``.
         """
+        self._assert_job_not_running()
         with self._lock:
-            if job is None and not self._stage_complete:
+            if job is None and not self._gluescript._stage_complete:
                 raise RuntimeError(
                     "No gluescript staged. Call stage_gluescript() first."
                 )
@@ -1095,3 +1151,63 @@ class RdDriver(GlueScript):
                 job = list(self.rpascript)
             composed = list(self._head_script) + list(job) + list(self._tail_script)
         self.run(composed, auto_checksum=auto_checksum)
+
+
+# ---- GlueScript composition delegation ---------------------------------- #
+#
+# RdDriver composes a GlueScript instance rather than inheriting from it.
+# Every public GlueScript method is exposed on RdDriver by a delegating stub
+# that forwards to ``self._gluescript``. The job-running guard is applied in
+# the stub (not in GlueScript) so it reads the driver's live machine status
+# via ``_job_running()``; the composed instance stays a pure generator.
+
+# Every public GlueScript method is delegated, derived from the registry
+# (REGISTRY_METHODS) plus the non-registry public methods below. The move_z_to /
+# move_u_to / cut_z_to / cut_u_to stubs raise NotImplementedError (delegated
+# verbatim, matching the inherited behavior).
+_EXTRA_GLUESCRIPT_DELEGATES: tuple[str, ...] = (
+    "move_z_to",
+    "move_u_to",
+    "cut_z_to",
+    "cut_u_to",
+    "update_position",
+    "add_layer_action",
+    "stage_gluescript",
+    "stage_gluescript_delta",
+    "set_max_cut_speed",
+    "set_power_floor",
+)
+
+_GLUESCRIPT_DELEGATES: tuple[str, ...] = (
+    tuple(REGISTRY_METHODS) + _EXTRA_GLUESCRIPT_DELEGATES
+)
+
+# Guarded commands — every registered command plus the staging entry points,
+# minus the driver-native ``run``/``run_job`` (guarded explicitly above).
+_GLUESCRIPT_GUARDED: frozenset[str] = GlueScript._GUARDED_COMMANDS - {
+    "run",
+    "run_job",
+}
+
+
+def _make_gluescript_delegate(name: str) -> Callable:
+    """Build a delegating method that forwards to the composed instance."""
+    guarded = name in _GLUESCRIPT_GUARDED
+
+    def delegate(self: "RdDriver", *args: Any, **kwargs: Any) -> Any:
+        if guarded:
+            self._assert_job_not_running()
+        return getattr(self._gluescript, name)(*args, **kwargs)
+
+    delegate.__name__ = name
+    delegate.__qualname__ = f"RdDriver.{name}"
+    delegate.__doc__ = (
+        f"Composition delegate — forwards to ``GlueScript.{name}()``."
+    )
+    return delegate
+
+
+for _name in _GLUESCRIPT_DELEGATES:
+    setattr(RdDriver, _name, _make_gluescript_delegate(_name))
+
+del _name

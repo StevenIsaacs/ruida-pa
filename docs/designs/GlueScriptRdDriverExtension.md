@@ -2,6 +2,17 @@
 In the following:
 - `rpascript` refers to the low level Ruida commands as defined in `ruida_protocol.py` and currently supported by `RdDriver.run`.
 - `gluescript` refers to a high level script intended to be used by application adapters.
+
+> **Historical note (superseded):** This design document describes the
+> original *inheritance* approach (`class RdDriver(GlueScript)`) and a
+> `GlueScript` defined in `ruida_pa/ruidadriver/rd_gluescript.py`. The current
+> implementation instead uses **composition** and lives in
+> `ruida_pa/rpascript/gluescript.py`: `RdDriver` and `RpcRdDriver` each hold a
+> `GlueScript` instance (`self._gluescript = GlueScript()`) and delegate the
+> job-authoring methods to it. See the implementation plan
+> `docs/plans/RestructureGluescript.md` for details. The API surface described
+> below is unchanged.
+
 # AGENTS
 The information contained in this document is intended to be used to write a plan for adding `gluescript` and `rpascript` generation methods in a new `GlueScript` class defined in a new file, `ruida_pa/ruidadriver/rd_gluescript.py`. Therefore, this document is to be used to write a new guide named `docs/guides/gluescript-guide.md` and update the `docs/guides/integration-guide.md` document.
 

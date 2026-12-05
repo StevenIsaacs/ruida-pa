@@ -77,7 +77,7 @@ from ruida_pa.rpascript.interpreter import ScriptParser, reconstruct_script_line
 from ruida_pa.ruidadriver.rd_status import RdStatusEvent
 from ruida_pa.ruidadriver.rd_transport import _resolve_network_host, parse_network_protocol
 from ruida_pa.ruidadriver.ruida_driver import RdDriver, StatusDict
-from ruida_pa.ruidadriver.rd_gluescript import (
+from ruida_pa.rpascript.gluescript import (
     GlueScript,
     JobRunningError,
     _join_continuation_lines,

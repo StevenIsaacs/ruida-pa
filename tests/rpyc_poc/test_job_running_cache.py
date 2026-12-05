@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../.."))
 
 from ruida_pa.rpalib.rpyc_client import RpcRdDriver
-from ruida_pa.ruidadriver.rd_gluescript import JobRunningError
+from ruida_pa.rpascript.gluescript import JobRunningError
 
 
 def _make_mock_svc():

@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Version bump to 0.25.0 (pre-release).
+- **Non-breaking structural refactor:** `GlueScript` moved from
+  `ruida_pa/ruidadriver/rd_gluescript.py` to `ruida_pa/rpascript/gluescript.py`
+  and switched from a mixin consumed by inheritance (`class RdDriver(GlueScript)`
+  / `class RpcRdDriver(GlueScript)`) to a standalone class composed by the
+  drivers (`self._gluescript = GlueScript()`). Every public GlueScript method
+  and attribute remains available directly on `RdDriver`/`RpcRdDriver` (now
+  delegated, with the job-running guard applied in the delegating stubs), so
+  existing app adapters see no API change.
 
 ## [0.24.0] - 2026-10-30
 

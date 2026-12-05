@@ -654,7 +654,7 @@ class ScriptInterpreter:
         for cmd in commands:
             if cmd["type"] == "SESSION_START":
                 from ruida_pa.ruidadriver.ruida_driver import RdDriver
-                from ruida_pa.ruidadriver.rd_gluescript import JobRunningError
+                from ruida_pa.rpascript.gluescript import JobRunningError
 
                 params = cmd.get("params", {})
                 # Parse optional magic number (hex string to int)

@@ -4,14 +4,14 @@ mirroring the RdDriver surface.
 ``RpcRdDriver`` wraps an RPyC service root and exposes the same
 job-scripting and lifecycle-execution surface as the direct RdDriver,
 but with local batching so a whole job reaches the server in a few
-round trips instead of one per command. It inherits from ``GlueScript``
-(``class RpcRdDriver(GlueScript)``), exactly mirroring how the direct
-driver does (``class RdDriver(GlueScript)``), so the buffered authoring
-methods, validation, and live-command surface are shared with the direct
-driver; the RPC-specific batching, drift guard, and close semantics are
-layered on top via the ``_on_action_boundary`` hook, while the
-job-control commands (``pause``, ``resume``, ``stop_job``, ``reset``)
-are overridden to forward directly to the server. The constructor opens
+round trips instead of one per command. It composes a ``GlueScript``
+instance (``self._gluescript``), exactly mirroring how the direct driver
+does (``class RdDriver``), so the buffered authoring methods, validation,
+and live-command surface are shared with the direct driver; the
+RPC-specific batching, drift guard, and close semantics are layered on top
+via the ``_on_action_boundary`` hook, while the job-control commands
+(``pause``, ``resume``, ``stop_job``, ``reset``) are overridden to forward
+directly to the server. The constructor opens
 its own TCP connection (via the module-level
 ``connect_rpc()`` helper) when no ``svc`` is supplied; a caller-provided
 connected root (``connect_stream(...).root``, as in
@@ -166,7 +166,7 @@ from ruida_pa.rpalib.gluescript_signature import (
     gluescript_signature,
 )
 from ruida_pa.rpalib.version import __version__
-from ruida_pa.ruidadriver.rd_gluescript import (
+from ruida_pa.rpascript.gluescript import (
     GlueScript,
     JobRunningError,
     _join_continuation_lines,
@@ -265,26 +265,26 @@ class _ClosedService:
         raise RuntimeError("driver closed")
 
 
-class RpcRdDriver(GlueScript):
+class RpcRdDriver:
     """Client-side batching wrapper for the RPyC service root,
     mirroring the RdDriver surface.
 
-    Inherits from ``GlueScript`` (as ``RdDriver`` does) so the buffered
-    authoring methods, validation, and live-command surface are shared
-    with the direct driver. The RPC-specific batching, drift guard, and
-    close semantics are layered on via the ``_on_action_boundary`` hook,
-    with the job-control commands (``pause``, ``resume``, ``stop_job``,
-    ``reset``) overridden to forward directly to the server; see the
-    module docstring for details.
+    Composes a ``GlueScript`` instance (``self._gluescript``) as the
+    client-side transcript mirror, mirroring how the direct driver does.
+    The buffered authoring methods, validation, and live-command surface
+    are delegated to it; the RPC-specific batching, drift guard, and close
+    semantics are layered on via the ``_on_action_boundary`` hook (wired
+    onto the composed instance), with the job-control commands (``pause``,
+    ``resume``, ``stop_job``, ``reset``) overridden to forward directly to
+    the server; see the module docstring for details.
     """
 
     _svc: Any
     _conn: Any
     _owns_connection: bool
     _closed: bool
-    _transcript: list[str]
     _flushed_count: int
-    _rpascript_local: list[str]
+    _gluescript: GlueScript
 
     def __init__(
         self,
@@ -318,7 +318,6 @@ class RpcRdDriver(GlueScript):
         self._conn: Any = None
         self._owns_connection: bool = False
         self._closed: bool = False
-        self._transcript: list[str] = []
         self._flushed_count: int = 0
         if svc is not None:
             self._svc = svc
@@ -330,10 +329,12 @@ class RpcRdDriver(GlueScript):
             self._conn = conn
             self._svc = conn.root
             self._owns_connection = True
-        # Initialize the GlueScript base state AFTER _svc is assigned so
-        # the command registry binds the real subclass methods and any
-        # registry-bound method that touches _svc is safe.
-        super().__init__()
+        # Compose the GlueScript instance AFTER _svc is assigned. It holds the
+        # client-side transcript mirror (its ``gluescript`` list); its
+        # ``_on_action_boundary`` hook is wired to this driver so the
+        # declare_layer/end_job boundaries flush the delta to the server.
+        self._gluescript = GlueScript()
+        self._gluescript._on_action_boundary = self._on_action_boundary
         # Job-running cache, updated from status events. The attribute is
         # deliberately named _job_running_cache, NOT _job_running, so it
         # never shadows the _job_running() method.
@@ -380,6 +381,34 @@ class RpcRdDriver(GlueScript):
         except Exception:
             pass
 
+    def __getattr__(self, name: str) -> Any:
+        """Forward attribute reads to the composed GlueScript instance.
+
+        Handles GlueScript state not explicitly mirrored on RpcRdDriver
+        (e.g. ``_job_complete``, ``_current_layer_mode``). Only called for
+        attributes missing from the driver's own namespace.
+        """
+        gluescript = self.__dict__.get("_gluescript")
+        if gluescript is not None:
+            return getattr(gluescript, name)
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}"
+        )
+
+    def _require_open(self) -> None:
+        """Raise once the driver is closed, so buffered calls fail fast."""
+        if self._closed:
+            raise RuntimeError("driver closed")
+
+    def _assert_job_not_running(self) -> None:
+        """Raise JobRunningError while the server-side job is running."""
+        if self._job_running():
+            allowed = ", ".join(sorted(GlueScript.JOB_CONTROL_COMMANDS))
+            raise JobRunningError(
+                f"Cannot run gluescript command while a job is running. "
+                f"Only job-control commands are allowed: {allowed}"
+            )
+
     # ------------------------------------------------------------------ #
     #  Internal helpers
     # ------------------------------------------------------------------ #
@@ -411,7 +440,7 @@ class RpcRdDriver(GlueScript):
             RuntimeError: If the server transcript drifts from the local
                 one, or the replayed delta fails validation.
         """
-        delta = self._transcript[self._flushed_count:]
+        delta = self._gluescript.gluescript[self._flushed_count:]
         try:
             server_sig = self._svc.stage_gluescript_delta(
                 self._flushed_count, delta, require_complete=require_complete
@@ -419,22 +448,22 @@ class RpcRdDriver(GlueScript):
         except AttributeError:
             # Old server without the delta method — full-stage fallback.
             server_sig = self._svc.stage_gluescript(
-                list(self._transcript), require_complete=require_complete
+                list(self._gluescript.gluescript), require_complete=require_complete
             )
         except GlueScriptDeltaMismatchError:
             # Contiguity broken (e.g. mid-job driver recreation, external
             # stage_gluescript call, sync) — full re-stage re-baselines.
             server_sig = self._svc.stage_gluescript(
-                list(self._transcript), require_complete=require_complete
+                list(self._gluescript.gluescript), require_complete=require_complete
             )
-        local_sig = gluescript_signature(self._transcript)
+        local_sig = gluescript_signature(self._gluescript.gluescript)
         if server_sig == local_sig:
-            self._flushed_count = len(self._transcript)
+            self._flushed_count = len(self._gluescript.gluescript)
             return
         server_gs = list(self._svc.get_gluescript())
-        if server_gs != self._transcript:
+        if server_gs != self._gluescript.gluescript:
             for index, (client_line, server_line) in enumerate(
-                zip(self._transcript, server_gs)
+                zip(self._gluescript.gluescript, server_gs)
             ):
                 if client_line != server_line:
                     raise RuntimeError(
@@ -443,14 +472,14 @@ class RpcRdDriver(GlueScript):
                     )
             raise RuntimeError(
                 f"Client/server transcript drift: client has "
-                f"{len(self._transcript)} lines but server has "
+                f"{len(self._gluescript.gluescript)} lines but server has "
                 f"{len(server_gs)} lines"
             )
         # Signatures disagreed but the read-back transcript equals the
         # local one (non-conforming server, e.g. an old bool-returning
         # one) — the server state is provably in sync, so re-baseline
         # here instead of falling through with a stale count.
-        self._flushed_count = len(self._transcript)
+        self._flushed_count = len(self._gluescript.gluescript)
 
     def sync(self) -> None:
         """Re-baseline local state from the server's last-flushed state.
@@ -468,8 +497,8 @@ class RpcRdDriver(GlueScript):
         derived from the server transcript (and the buffered value is
         client-authoritative for unflushed state).
         """
-        self._transcript = list(self._svc.get_gluescript())
-        self._flushed_count = len(self._transcript)
+        self._gluescript.gluescript = list(self._svc.get_gluescript())
+        self._flushed_count = len(self._gluescript.gluescript)
         mode = "VECTOR"
         overscan = "NONE"
         # The transcript is canonical positional: authoring methods emit
@@ -479,27 +508,27 @@ class RpcRdDriver(GlueScript):
         # Join continuation lines first so a wrapped declare_layer/set_mode/
         # set_overscan is parsed as one logical command. kwargs are
         # therefore intentionally ignored and ``len(args) >= 4`` is safe.
-        for line in _join_continuation_lines(self._transcript):
+        for line in _join_continuation_lines(self._gluescript.gluescript):
             try:
-                name, args, _kwargs = self._parse_gluescript_line(line)
+                name, args, _kwargs = self._gluescript._parse_gluescript_line(line)
             except (ValueError, SyntaxError):
                 continue
             if name == "declare_layer" and len(args) >= 4:
                 mode = args[2]
                 requested = args[3]
-                overscan = self._layer_modes[mode] or requested
+                overscan = self._gluescript._layer_modes[mode] or requested
             elif name == "set_mode" and len(args) >= 1:
                 if args[0] != mode:
                     mode = args[0]
-                    ovr = self._layer_modes[args[0]]
+                    ovr = self._gluescript._layer_modes[args[0]]
                     if ovr and overscan != ovr:
                         overscan = ovr
             elif name == "set_overscan" and len(args) >= 1:
                 if args[0] != overscan:
                     overscan = args[0]
-        self._current_layer_mode = mode
-        self._current_layer_overscan = overscan
-        self._job_complete = bool(self._svc.job_complete())
+        self._gluescript._current_layer_mode = mode
+        self._gluescript._current_layer_overscan = overscan
+        self._gluescript._job_complete = bool(self._svc.job_complete())
 
     def _on_status_event_for_cache(self, event: object) -> None:
         """Update the job-running cache from status events."""
@@ -531,17 +560,42 @@ class RpcRdDriver(GlueScript):
     def new_gluescript(self) -> None:
         """Reset all script data for a new job (forwarded immediately).
 
-        Resets the local GlueScript state via ``super()`` (which clears
-        the transcript, ``_job_declared`` and ``_job_complete``), re-zeros
-        ``_flushed_count``, then forwards the reset to the server so its
-        transcript length returns to 0 (matching ``_flushed_count``).
+        Resets the local GlueScript mirror via ``self._gluescript`` (which
+        clears the transcript, ``_job_declared`` and ``_job_complete``),
+        re-zeros ``_flushed_count``, then forwards the reset to the server
+        so its transcript length returns to 0 (matching ``_flushed_count``).
         Note the failure ordering: the local reset happens BEFORE the
         forwarded server reset, so a server-side failure leaves the local
         state already cleared (the previous job's lines are gone).
         """
-        super().new_gluescript()
+        self._gluescript.new_gluescript()
         self._flushed_count = 0
         self._svc.new_gluescript()
+
+    def declare_job(
+        self,
+        label: str,
+        ref_point: str = "MACHINE",
+        abs_xy: list[float] | None = None,
+        columns: int = 1,
+        rows: int = 1,
+        xstep: float = 0.0,
+        ystep: float = 0.0,
+    ) -> None:
+        """Declare a new job (mirrored; server reset at the boundary).
+
+        The composed GlueScript's ``declare_job()`` resets the local mirror
+        internally (via ``new_gluescript()``), so this override forwards the
+        reset to the server and re-zeros ``_flushed_count`` first — via the
+        overridden ``new_gluescript()``, which also resets the local mirror —
+        then mirrors the declare_job header into the local transcript.
+        """
+        self._require_open()
+        self._assert_job_not_running()
+        self.new_gluescript()
+        self._gluescript.declare_job(
+            label, ref_point, abs_xy, columns, rows, xstep, ystep
+        )
 
     def comment(self, comments: list[str]) -> None:
         """Append comment lines (mirrored; forwarded only after end_job).
@@ -556,9 +610,10 @@ class RpcRdDriver(GlueScript):
         """
         if not comments:
             return
-        if self._job_complete:
+        self._require_open()
+        if self._gluescript._job_complete:
             self._svc.comment(comments)
-        super().comment(comments)
+        self._gluescript.comment(comments)
 
     def inline(self, commands: list[str]) -> None:
         """Append raw rpascript commands (mirrored; forwarded after end_job).
@@ -573,9 +628,10 @@ class RpcRdDriver(GlueScript):
         """
         if not commands:
             return
-        if self._job_complete:
+        self._require_open()
+        if self._gluescript._job_complete:
             self._svc.inline(commands)
-        super().inline(commands)
+        self._gluescript.inline(commands)
 
     def declare_layer(
         self,
@@ -601,9 +657,10 @@ class RpcRdDriver(GlueScript):
             RuntimeError: If declare_layer() is called after end_job().
             ValueError: If mode or overscan is invalid, or min_power_1 < 8.
         """
-        if self._job_complete:
+        self._require_open()
+        if self._gluescript._job_complete:
             raise RuntimeError("declare_layer() called after end_job()")
-        super().declare_layer(
+        self._gluescript.declare_layer(
             label, color, mode, overscan, speed, frequency,
             min_power_1, max_power_1,
         )
@@ -674,12 +731,13 @@ class RpcRdDriver(GlueScript):
         # after end_job() with no flush boundary left to deliver them.
         # power_range() guards _job_complete so a post-end_job call cannot
         # be dropped silently — do not "fix" this by removing the guard.
-        if self._job_complete:
+        self._require_open()
+        if self._gluescript._job_complete:
             raise RuntimeError(
                 "power_range() called after end_job() — no flush boundary "
                 "remains to stage it"
             )
-        super().power_range(min_power, max_power)
+        self._gluescript.power_range(min_power, max_power)
 
     def set_mode(self, mode: str) -> None:
         """Buffer a layer mode switch (flushed at next boundary).
@@ -696,12 +754,13 @@ class RpcRdDriver(GlueScript):
                 dropping the action.
             ValueError: If no layer is declared or the mode is invalid.
         """
-        if self._job_complete:
+        self._require_open()
+        if self._gluescript._job_complete:
             raise RuntimeError(
                 "set_mode() called after end_job() — no flush boundary "
                 "remains to stage it"
             )
-        super().set_mode(mode)
+        self._gluescript.set_mode(mode)
 
     def set_overscan(self, overscan: str) -> None:
         """Buffer an overscan mode change (flushed at next boundary).
@@ -718,12 +777,13 @@ class RpcRdDriver(GlueScript):
             ValueError: If no layer is declared or the overscan mode is
                 invalid.
         """
-        if self._job_complete:
+        self._require_open()
+        if self._gluescript._job_complete:
             raise RuntimeError(
                 "set_overscan() called after end_job() — no flush boundary "
                 "remains to stage it"
             )
-        super().set_overscan(overscan)
+        self._gluescript.set_overscan(overscan)
 
     # ------------------------------------------------------------------ #
     #  Staging passthrough and getters — last-flushed server state only
@@ -743,6 +803,7 @@ class RpcRdDriver(GlueScript):
             str: The SHA-256 signature (hex) of the staged gluescript
                 transcript, as returned by the server.
         """
+        self._assert_job_not_running()
         return self._svc.stage_gluescript(gluescript, require_complete)
 
     def stage_gluescript_delta(
@@ -760,6 +821,7 @@ class RpcRdDriver(GlueScript):
             str: The SHA-256 signature (hex) of the staged gluescript
                 transcript, as returned by the server.
         """
+        self._assert_job_not_running()
         return self._svc.stage_gluescript_delta(
             flushed_count, delta_lines, require_complete=require_complete
         )
@@ -786,36 +848,27 @@ class RpcRdDriver(GlueScript):
     def gluescript(self) -> list[str]:
         """The client's live local gluescript transcript.
 
-        Returns ``_transcript`` — the buffered transcript including
-        unflushed lines — consistent with the direct driver's live list.
-        Raises ``RuntimeError("driver closed")`` once the driver is
-        closed; this is the single chokepoint that guards every buffered
-        authoring method inherited from ``GlueScript`` (they append via
-        this property). The setter absorbs the base class's
-        ``self.gluescript = []`` reassignment in ``new_gluescript()``.
+        Returns the composed GlueScript instance's transcript — the buffered
+        transcript including unflushed lines — consistent with the direct
+        driver's live list. Raises ``RuntimeError("driver closed")`` once
+        the driver is closed. The setter forwards to the composed instance
+        (external callers may replace the transcript directly).
         """
         if self._closed:
             raise RuntimeError("driver closed")
-        return self._transcript
+        return self._gluescript.gluescript
 
     @gluescript.setter
     def gluescript(self, value: list[str]) -> None:
-        self._transcript = value
+        self._gluescript.gluescript = value
 
     @property
     def rpascript(self) -> list[str]:
         """Server-side assembled rpascript (last-flushed state).
 
-        Returns a snapshot of the server's assembled rpascript. The
-        setter stores to an unused backing field so the base class's
-        ``self.rpascript = []`` reassignment in ``new_gluescript()`` is
-        absorbed without touching the server.
+        Returns a snapshot of the server's assembled rpascript.
         """
         return list(self._svc.get_rpascript())
-
-    @rpascript.setter
-    def rpascript(self, value: list[str]) -> None:
-        self._rpascript_local = value
 
     @property
     def machine_status(self) -> dict[int, Any]:
@@ -934,12 +987,14 @@ class RpcRdDriver(GlueScript):
 
     def run(self, script: list[str], auto_checksum: bool = False) -> None:
         """Queue an rpascript script on the server-side driver."""
+        self._assert_job_not_running()
         self._svc.run(script, auto_checksum=auto_checksum)
 
     def run_job(
         self, job: list[str] | None = None, auto_checksum: bool = False
     ) -> None:
         """Run a job on the server, composing head + job + tail."""
+        self._assert_job_not_running()
         self._svc.run_job(job, auto_checksum=auto_checksum)
 
     def set_head_script(self, script: list[str]) -> None:
@@ -1061,9 +1116,10 @@ class RpcRdDriver(GlueScript):
         Unlike other authoring commands this is exempt from the
         job-running guard: it may be toggled while a job runs.
         """
-        if self._job_complete:
+        self._require_open()
+        if self._gluescript._job_complete:
             self._svc.set_power_scaling_enabled(enabled)
-        super().set_power_scaling_enabled(enabled)
+        self._gluescript.set_power_scaling_enabled(enabled)
 
     @property
     def power_scale_config(self) -> dict[str, Any]:
@@ -1085,12 +1141,13 @@ class RpcRdDriver(GlueScript):
     def _on_action_boundary(self) -> None:
         """Flush the buffered transcript at a declare_layer/end_job boundary.
 
-        Called by the base ``declare_layer()`` and ``end_job()`` at the
-        end of each. ``end_job()`` sets ``_job_complete`` True BEFORE this
-        callback, so ``require_complete`` is True on the final flush and
-        False on each layer boundary.
+        Wired onto the composed GlueScript instance's ``_on_action_boundary``
+        hook, so the base ``declare_layer()`` and ``end_job()`` call it at
+        the end of each. ``end_job()`` sets ``_job_complete`` True BEFORE
+        this callback, so ``require_complete`` is True on the final flush
+        and False on each layer boundary.
         """
-        self._flush(require_complete=self._job_complete)
+        self._flush(require_complete=self._gluescript._job_complete)
 
     # ------------------------------------------------------------------ #
     #  Live-only commands — jogs, homing, job control, config setters (forwarded)
@@ -1227,3 +1284,64 @@ class RpcRdDriver(GlueScript):
         Mirrors RdDriver.decode_status_value().
         """
         return self._svc.decode_status_value(address, raw_reply)
+
+
+# ---- GlueScript composition delegation ---------------------------------- #
+#
+# RpcRdDriver composes a GlueScript instance (the client-side transcript
+# mirror) rather than inheriting from it. The buffered authoring methods that
+# were previously inherited are now delegating stubs that (1) fail fast on a
+# closed driver, (2) apply the job-running guard, and (3) forward to
+# ``self._gluescript``. The z/u move/cut stubs raise NotImplementedError via
+# the delegated GlueScript methods, matching the inherited behavior.
+
+_RPC_BUFFERED_DELEGATES: tuple[str, ...] = (
+    "end_job",
+    "move_xy_to",
+    "move_x_to",
+    "move_y_to",
+    "move_z_to",
+    "move_u_to",
+    "cut_xy_to",
+    "cut_x_to",
+    "cut_y_to",
+    "cut_z_to",
+    "cut_u_to",
+    "power",
+    "scan_rows",
+    "air_assist_on",
+    "air_assist_off",
+    "cut_speed",
+    "move_speed",
+    "frequency",
+    "pwm",
+    "select_laser",
+    "pierce",
+    "add_delay",
+    "laser_on_delay",
+    "laser_off_delay",
+)
+
+
+def _make_rpc_delegate(name: str) -> Callable:
+    """Build a delegating method that forwards to the composed instance."""
+    guarded = name in GlueScript._GUARDED_COMMANDS
+
+    def delegate(self: "RpcRdDriver", *args: Any, **kwargs: Any) -> Any:
+        self._require_open()
+        if guarded:
+            self._assert_job_not_running()
+        return getattr(self._gluescript, name)(*args, **kwargs)
+
+    delegate.__name__ = name
+    delegate.__qualname__ = f"RpcRdDriver.{name}"
+    delegate.__doc__ = (
+        f"Composition delegate — forwards to ``GlueScript.{name}()``."
+    )
+    return delegate
+
+
+for _name in _RPC_BUFFERED_DELEGATES:
+    setattr(RpcRdDriver, _name, _make_rpc_delegate(_name))
+
+del _name

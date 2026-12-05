@@ -6,7 +6,7 @@ import pytest
 from ruida_pa.rpalib.rpyc_client import RpcRdDriver
 from ruida_pa.rpalib.rpyc_service import RpycTuiService
 from ruida_pa.rpascript.tui_adapter import TuiAdapter
-from ruida_pa.ruidadriver.rd_gluescript import (
+from ruida_pa.rpascript.gluescript import (
     GlueScript,
     JobRunningError,
     _join_continuation_lines,

@@ -7,7 +7,7 @@ panel's Focus key.
 import ruida_pa.protocols.ruida.ruida_protocol as rdap
 from ruida_pa.rpalib.ruida_transcoder import RdEncoder
 from ruida_pa.rpascript.interpreter import ScriptParser
-from ruida_pa.ruidadriver.rd_gluescript import GlueScript
+from ruida_pa.rpascript.gluescript import GlueScript
 from ruida_pa.ruidadriver.ruida_driver import RdDriver
 
 

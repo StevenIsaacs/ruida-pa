@@ -1,8 +1,8 @@
 # GlueScript Guide
 
 **Format:** GlueScript (high-level) → rpascript (low-level)
-**Source:** `ruida_pa/ruidadriver/rd_gluescript.py` (GlueScript class)
-**Consumed by:** `RdDriver.run_job()` via `RdDriver` which inherits from `GlueScript`
+**Source:** `ruida_pa/rpascript/gluescript.py` (GlueScript class)
+**Consumed by:** `RdDriver.run_job()` via `RdDriver` which composes a `GlueScript` instance
 **Status:** As-built (describes current implementation)
 
 ---
@@ -23,8 +23,10 @@ a more expressive interface for defining laser jobs.
   - **`.cglu`** — the on-disk persistence format for gluescript, used by
     `/gluescript save` and `/gluescript load`. The `.gs` extension was
     deliberately rejected (it conflicts with Google Apps Script).
-- **Mixin pattern** — `GlueScript` is designed to be used as a mixin.
-  `RdDriver` inherits from it: `class RdDriver(GlueScript)`.
+- **Composition pattern** — `GlueScript` is a standalone scripting class that
+  `RdDriver` composes (holds an instance of) rather than inherits from:
+  `self._gluescript = GlueScript()` in `RdDriver.__init__`. `GlueScript`
+  remains instantiable on its own as a pure transcript generator.
 - **Command registry for re-staging** — gluescript lines can be re-processed
   through the command registry to regenerate rpascript, enabling iterative
   job editing.
@@ -62,7 +64,7 @@ Since rpascript represents the current understanding  of the Ruida controller pr
 │                     Your Application                      │
 ├──────────────────────────────────────────────────────────┤
 │                     RdDriver (L6)                         │
-│              (inherits from GlueScript)                   │
+│              (composes a GlueScript instance)             │
 ├──────────────────────────────────────────────────────────┤
 │                      GlueScript                           │
 │   ┌─────────────────┐  ┌───────────────────────────────────┐   │
@@ -84,8 +86,8 @@ Since rpascript represents the current understanding  of the Ruida controller pr
 
 | Path | Role |
 |------|------|
-| `ruida_pa/ruidadriver/rd_gluescript.py` | `GlueScript` class — high-level job scripting mixin |
-| `ruida_pa/ruidadriver/ruida_driver.py` | `RdDriver(GlueScript)` — combines scripting with execution |
+| `ruida_pa/rpascript/gluescript.py` | `GlueScript` class — high-level job scripting |
+| `ruida_pa/ruidadriver/ruida_driver.py` | `RdDriver` — composes `GlueScript` to combine scripting with execution |
 | `ruida_pa/rpascript/tui_adapter.py` | TUI adapter — `/gluescript` command implementation |
 
 ---

@@ -2,7 +2,7 @@
 
 **Application:** `rpa` / `rpa-script`
 **Source:** `ruida_pa/ruidadriver/ruida_driver.py` (RdDriver),
-`ruida_pa/ruidadriver/rd_gluescript.py` (GlueScript),
+`ruida_pa/rpascript/gluescript.py` (GlueScript),
 `ruida_pa/rpalib/rpyc_client.py` (RpcRdDriver)
 **Audience:** Application adapters for applications EXTERNAL to this project
 **Status:** As-built (describes current implementation)
@@ -50,13 +50,14 @@ execution. `run()` accepts rpascript lines directly for simple commands.
 
 ### 2.1 Minimal Integration
 
-`RdDriver` is a subclass of `GlueScript` (`class RdDriver(GlueScript)`), so the
-full GlueScript API is part of the driver: `declare_job()`, `declare_layer()`,
-`move_xy_to()`, `cut_xy_to()`, `end_job()`, `stage_gluescript()`, and the
-jog/home commands are all directly callable as exposed `RdDriver` methods.
-There is no separate `GlueScript` object to construct — the `driver` instance
-itself *is* the GlueScript, holding both the scripting state (transcript lines,
-job/layer storage) and the live connection.
+`RdDriver` composes a `GlueScript` instance (`self._gluescript = GlueScript()`),
+so the full GlueScript API is part of the driver: `declare_job()`,
+`declare_layer()`, `move_xy_to()`, `cut_xy_to()`, `end_job()`,
+`stage_gluescript()`, and the jog/home commands are all directly callable as
+exposed `RdDriver` methods. There is no separate `GlueScript` object to
+construct — the `driver` instance holds both the scripting state (via its
+composed `GlueScript`, holding the transcript lines and job/layer storage) and
+the live connection.
 
 ```python
 from ruida_pa.ruidadriver.ruida_driver import RdDriver
@@ -65,7 +66,7 @@ driver = RdDriver()
 driver.register_status_listener(lambda e: print(f"[STATUS] {e}"))
 driver.register_error_listener(lambda e: print(f"[ERROR] {e}"))
 
-# Build a job — GlueScript methods, inherited by RdDriver and called
+# Build a job — GlueScript methods, delegated by RdDriver and called
 # directly on the driver instance.
 driver.declare_job("Panel Cut", ref_point="MACHINE")
 
@@ -722,9 +723,9 @@ pushes them to the driver once the session is active.
 ### 3.7 GlueScript Job Authoring & Live Commands via RPC
 
 All GlueScript methods are directly callable as exposed `RdDriver` methods:
-`RdDriver` is a subclass of `GlueScript` (`class RdDriver(GlueScript)`), so
-the RPC-exposed GlueScript job-authoring and live-command methods are
-inherited by the driver itself — there is no separate `GlueScript` object; the
+`RdDriver` composes a `GlueScript` instance (`self._gluescript = GlueScript()`),
+so the RPC-exposed GlueScript job-authoring and live-command methods are
+delegated by the driver itself — there is no separate `GlueScript` object; the
 `get_gluescript`/`get_rpascript` methods are adapter-level getters returning
 copies of the driver's gluescript/rpascript state. The same state is also
 available as attributes: `driver.gluescript`, `driver.rpascript`, and
@@ -735,12 +736,12 @@ consistent with the direct driver; `rpascript` reports the server's
 last-flushed state; `get_gluescript()`/`get_rpascript()` remain as method
 aliases on the wrapper returning the server's last-flushed state).
 Developers call these methods
-directly on the `RdDriver` instance, which inherits them from `GlueScript`, and
+directly on the `RdDriver` instance, which delegates them to `GlueScript`, and
 the RPC service exposes them through the same **unprefixed** names on that
 instance: `rpc_driver.declare_job(...)`, `rpc_driver.jog_xy_to(...)`,
 `rpc_driver.stage_gluescript()`.
 Each server-side `exposed_*` method delegates to the matching driver method
-on the server — inherited from `GlueScript` for all but the
+on the server — delegated to `GlueScript` for all but the
 `get_gluescript`/`get_rpascript` getters; the `exposed_` prefix is a
 server-side detail.
 Head/tail composition and the five head/tail RPC
@@ -971,7 +972,7 @@ current layer mode is `IMAGE`/`DEPTHMAP` and `percent` is not `None`;
 otherwise the call is dropped locally with the driver's guard warning — it
 never reaches the server.
 
-**Call-time validation:** because `RpcRdDriver` inherits the authoring
+**Call-time validation:** because `RpcRdDriver` composes the authoring
 methods from `GlueScript` (as the direct driver does), validation now
 happens at call time, exactly as on the direct driver. `declare_layer`
 raises `ValueError` for an invalid mode/overscan only — out-of-range power
@@ -1326,8 +1327,8 @@ Before writing any integration code, read in this order:
 
 | File | What It Contains |
 |------|-----------------|
-| `ruida_pa/ruidadriver/ruida_driver.py` | RdDriver class (full lifecycle, listeners, flow control) — class starts at line 54, 791 lines total |
-| `ruida_pa/ruidadriver/rd_gluescript.py` | GlueScript mixin — high-level job scripting (declare_job, declare_layer, move/cut, stage_gluescript); RdDriver inherits from it (class RdDriver(GlueScript)) |
+| `ruida_pa/ruidadriver/ruida_driver.py` | RdDriver class (full lifecycle, listeners, flow control) — composes a GlueScript instance (self._gluescript = GlueScript()) |
+| `ruida_pa/rpascript/gluescript.py` | GlueScript — high-level job scripting (declare_job, declare_layer, move/cut, stage_gluescript); RdDriver composes it (self._gluescript = GlueScript()) |
 | `ruida_pa/rpalib/rpyc_client.py` | RpcRdDriver: buffers layer actions, delta staging |
 | `ruida_pa/rpascript/interpreter.py` | ScriptParser for offline validation |
 
@@ -1338,7 +1339,7 @@ For best results, include in your prompt:
 - **Concrete integration goal** (e.g., "Write a class that connects to the controller, runs these 3 commands, and reports the response")
 - **Acceptance criteria** (e.g., "Must compile, must handle RuntimeError when start() is not called first")
 - **Target framework/tech stack** (e.g., "FastAPI background task", "Qt application", "CLI script")
-- Use the GlueScript API (`rd_gluescript.py`) to build jobs; reserve raw rpascript for simple commands (`GET_SETTING`) or workarounds (`inline()`).
+- Use the GlueScript API (`gluescript.py`) to build jobs; reserve raw rpascript for simple commands (`GET_SETTING`) or workarounds (`inline()`).
 
 ### 7.4 Agent-Friendly Patterns
 
