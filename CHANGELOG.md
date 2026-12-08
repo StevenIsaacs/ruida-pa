@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Status event injection:** `RdDriver.inject_status_event(event)` dispatches an
+  `RdStatusEvent` to all registered status listeners, enabling simulation of
+  connection events (CONNECTED, DISCONNECTED, BUSY, etc.) without a live
+  controller session. The TUI now supports `/status connection inject <EVENT>`
+  for the same purpose; available events listed in help.
+
+### Fixed
+
+- **RpcRdDriver netref dict materialization over RPyC:** `current_status`,
+  `machine_status`, and `power_scale_config` no longer raise `ValueError` when
+  the driver runs over RPC. Replaced `dict(netref)` with
+  `rpyc.utils.classic.obtain()` to recursively materialize server-side dicts as
+  local Python objects.
+
 ### Changed
 
 - Version bump to 0.25.0 (pre-release).

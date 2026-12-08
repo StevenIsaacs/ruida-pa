@@ -492,6 +492,20 @@ class RdDriver:
             except Exception:
                 pass  # Isolate bad callbacks
 
+    def inject_status_event(self, event: RdStatusEvent) -> None:
+        """Inject a status event to all registered listeners.
+
+        Useful for testing or simulating connection events without an
+        actual controller session. Thread-safe via copy-on-iterate.
+        """
+        with self._lock:
+            listeners = list(self._status_listeners)
+        for listener in listeners:
+            try:
+                listener(event)
+            except Exception:
+                pass  # Isolate bad callbacks
+
     @staticmethod
     def _machine_status_bits(
         address: int,

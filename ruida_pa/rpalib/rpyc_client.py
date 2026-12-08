@@ -159,6 +159,7 @@ import warnings
 from typing import Any, Callable
 
 from rpyc.core.stream import SocketStream
+from rpyc.utils.classic import obtain
 from rpyc.utils.factory import connect_stream
 
 from ruida_pa.rpalib.gluescript_signature import (
@@ -877,7 +878,7 @@ class RpcRdDriver:
         Returns a local dict copy so the netref never leaks to callers.
         Mirrors the direct driver's ``machine_status`` attribute.
         """
-        return dict(self._svc.machine_status())
+        return obtain(self._svc.machine_status())
 
     @property
     def current_status(self) -> dict[str, Any]:
@@ -886,7 +887,7 @@ class RpcRdDriver:
         Returns a local dict copy so the netref never leaks to callers.
         Mirrors the direct driver's ``current_status`` attribute.
         """
-        return dict(self._svc.current_status())
+        return obtain(self._svc.current_status())
 
     @property
     def is_connected(self) -> bool:
@@ -1127,12 +1128,10 @@ class RpcRdDriver:
 
         Mirrors the direct driver's ``max_cut_speed``/``power_floor``/
         ``power_scaling_enabled`` attributes. The client keeps no local
-        mirror — the server is authoritative. The netref dict is copied
-        via ``dict(raw.items())`` (a single round trip; ``dict(netref)``
-        cannot unpack rpyc netref keys).
+        mirror — the server is authoritative. Uses ``obtain`` to
+        recursively materialize the server-side netref dict locally.
         """
-        raw = self._svc.power_scale_config()
-        return dict(raw.items())
+        return obtain(self._svc.power_scale_config())
 
     # ------------------------------------------------------------------ #
     #  GlueScript hooks — batching boundary

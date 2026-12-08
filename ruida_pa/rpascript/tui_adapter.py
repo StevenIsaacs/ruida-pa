@@ -1119,7 +1119,7 @@ class TuiAdapter(App):
             "run": "Execute the loaded script as raw commands (/run <file> to load and run a .rds file)",
             "clear": "Clear all log panels, loaded script, head, and tail",
             "quit": "Exit the TUI",
-            "status": r"Toggle logging: /status \[on|off|status] for status/reply, /status connection \[on|off|status] for transport events",
+            "status": r"Toggle logging: /status \[on|off|status] for status/reply, /status connection \[on|off|status] for transport events, /status connection inject <EVENT> to simulate a status event",
             "session": r"""session: Start or end a controller session
   session start host=<IP> usb=<device> to=<timeout> magic=0xNN proto=udp|tcp  Connect to a controller (to: optional, e.g. 5s or 5000ms; magic: optional swizzle magic number, e.g. magic=0x88; proto: optional network protocol, tcp for controllers such as the RDC8445S, default udp)
   session end               Disconnect""",
@@ -2551,8 +2551,27 @@ class TuiAdapter(App):
             elif sub == "status":
                 state = "ON" if self._connection_logging_enabled else "OFF"
                 self._log_info(f"Connection logging is {state}")
+            elif sub.startswith("inject"):
+                event_name = sub[6:].strip().upper() if len(sub) > 6 else ""
+                try:
+                    event = RdStatusEvent[event_name]
+                except KeyError:
+                    available = ", ".join(e.name for e in RdStatusEvent)
+                    self._log_error(
+                        f"Invalid event '{event_name}'. "
+                        f"Available: {available}"
+                    )
+                    return
+                if not self._ruida_driver or not self._ruida_driver._session:
+                    self._log_error("Cannot inject: no active session")
+                    return
+                self._ruida_driver.inject_status_event(event)
+                self._log_info(f"Injected event: {event.name}")
             else:
-                self._log_error("Usage: /log connection \\[on|off|status]")
+                self._log_error(
+                    "Usage: /status connection [on|off|status|"
+                    "inject <EVENT>]"
+                )
         elif action in ("", "toggle"):
             self._logging_enabled = not self._logging_enabled
             state = "ON" if self._logging_enabled else "OFF"
