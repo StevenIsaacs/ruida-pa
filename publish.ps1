@@ -1,18 +1,19 @@
 <#
 .SYNOPSIS
-    Build and optionally publish RPA to PyPI.
+    Build RPA wheel. By default only builds; use -Publish to upload to PyPI/TestPyPI.
 .PARAMETER Test
     Upload to TestPyPI instead of PyPI (appends a commit-derived dev version).
-.PARAMETER NoUpload
-    Build but don't upload (dry run).
+.PARAMETER Publish
+    Publish the built wheel to PyPI or TestPyPI.
 .EXAMPLE
     .\publish.ps1
     .\publish.ps1 -Test
+    .\publish.ps1 -Publish
 #>
 
 param(
     [switch]$Test,
-    [switch]$NoUpload
+    [switch]$Publish
 )
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -25,7 +26,7 @@ if (-not $py) { Write-Error "python not found"; exit 1 }
 try { python -c "import build" 2>&1 | Out-Null }
 catch { Write-Error "Install build: pip install build"; exit 1 }
 
-if (-not $NoUpload) {
+if ($Publish) {
     try { python -c "import twine" 2>&1 | Out-Null }
     catch { Write-Error "Install twine: pip install twine"; exit 1 }
 }
@@ -95,12 +96,12 @@ finally {
     }
 }
 
-if ($NoUpload) {
-    Write-Host "Build complete. Artifacts in dist/:"
-    Get-ChildItem dist/*.whl,dist/*.tar.gz | Select-Object Name, Length
-} else {
+if ($Publish) {
     $repo = if ($Test) { "testpypi" } else { "pypi" }
     Write-Host "Uploading to $repo..."
     python -m twine upload --repository $repo dist/*
     Write-Host "Published to $repo successfully!"
+} else {
+    Write-Host "Build complete. Artifacts in dist/:"
+    Get-ChildItem dist/*.whl,dist/*.tar.gz | Select-Object Name, Length
 }
