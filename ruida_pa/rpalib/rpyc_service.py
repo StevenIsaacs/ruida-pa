@@ -999,12 +999,14 @@ def start_rpyc_server(
                 port=port,
                 ssl_ctx=ssl_ctx,
                 authenticator=authenticator,
+                protocol_config={"allow_pickle": True},
             )
         return ThreadedServer(
             service,
             hostname=host,
             port=port,
             authenticator=authenticator,
+            protocol_config={"allow_pickle": True},
         )
 
     # ThreadedServer binds its listener socket in __init__, so a port

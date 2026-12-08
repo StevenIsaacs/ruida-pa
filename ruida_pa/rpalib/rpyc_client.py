@@ -235,6 +235,7 @@ def connect_rpc(
         cfg = {
             "import_custom_exceptions": True,
             "instantiate_custom_exceptions": True,
+            "allow_pickle": True,
         }
         if config is not None:
             cfg.update(config)
