@@ -200,7 +200,8 @@ class RdDriver:
         Populates:
             _handled_addresses: set[int] — fast membership check for reply filtering
             _address_to_status_key: dict[int, str] — status-dict key per handled address
-            _address_to_bit_keys: dict[int, list[tuple[str, int]]] — maps 0x0400 to status bit descriptors
+            _machine_status_address: int — resolved MEM_MACHINE_STATUS address (0x0400)
+            _address_to_bit_keys: dict[int, list[tuple[str, int]]] — maps machine-status address to bit descriptors
             _address_to_spec: dict[int, tuple] — (format_string, decoder_fn, raw_type) per handled address
         """
         from ruida_pa.protocols.ruida.ruida_protocol import MT
@@ -210,9 +211,19 @@ class RdDriver:
 
         self._handled_addresses: set[int] = set()
         self._address_to_status_key: dict[int, str] = {}
-        # Map 0x0400 to (bit_key_name, bit_mask) for individual status bits
+
+        # Resolve MEM_MACHINE_STATUS address from MT table (same lookup as query scripts)
+        mt_entry = parser._mt_map.get("MEM_MACHINE_STATUS")
+        if mt_entry is None:
+            raise ValueError(
+                "MEM_MACHINE_STATUS not found in MT table — cannot build status map"
+            )
+        msb, lsb = mt_entry
+        self._machine_status_address = (msb << 8) | lsb
+
+        # Map machine-status address to (bit_key_name, bit_mask) for individual status bits
         self._address_to_bit_keys: dict[int, list[tuple[str, int]]] = {}
-        self._address_to_bit_keys[0x0400] = [
+        self._address_to_bit_keys[self._machine_status_address] = [
             ("MACHINE_STATUS_MOVING", rdap.MACHINE_STATUS_MOVING[0]),
             ("MACHINE_STATUS_PAUSED", rdap.MACHINE_STATUS_PAUSED[0]),
             ("MACHINE_STATUS_JOB_RUNNING", rdap.MACHINE_STATUS_JOB_RUNNING[0]),
@@ -512,16 +523,17 @@ class RdDriver:
         prev: object,
         new_value: int,
         address_to_bit_keys: dict[int, list[tuple[str, int]]],
+        machine_status_address: int,
     ) -> dict[str, bool]:
-        """Extract machine status booleans from *new_value* when address is 0x0400.
+        """Extract machine status booleans from *new_value* when address matches.
 
         Returns a dict with all three status booleans computed directly from
         *new_value*.  The *prev* parameter is accepted for backward
         compatibility but ignored — callers always receive the full current
         state, not just transitions.  Returns an empty dict when *address*
-        is not 0x0400.
+        does not match *machine_status_address*.
         """
-        if address != 0x0400:
+        if address != machine_status_address:
             return {}
         return {
             "MACHINE_STATUS_MOVING": bool(new_value & 0x01000000),
@@ -686,13 +698,15 @@ class RdDriver:
                 # recent (value, formatted) tuple on EVERY reply, not just on
                 # change — current_status is the complete latest controller
                 # state, unlike the changes-only dict fired to listeners. The
-                # 0x0400 bit fields are refreshed on every machine-status reply.
+                # machine-status bit fields are refreshed on every status reply.
                 with self._lock:
                     self._current_status[status_key] = (event_value, formatted)
-                    if address == 0x0400:
+                    if address == self._machine_status_address:
                         self._current_status.update(
                             self._machine_status_bits(
-                                address, prev, new_value, self._address_to_bit_keys
+                                address, prev, new_value,
+                                self._address_to_bit_keys,
+                                self._machine_status_address,
                             )
                         )
 
@@ -701,7 +715,9 @@ class RdDriver:
 
                     changes.update(
                         self._machine_status_bits(
-                            address, prev, new_value, self._address_to_bit_keys
+                            address, prev, new_value,
+                            self._address_to_bit_keys,
+                            self._machine_status_address,
                         )
                     )
 
@@ -1034,7 +1050,7 @@ class RdDriver:
         """Return True while the controller is running a job."""
         with self._lock:
             return bool(
-                self._decoded_values.get(0x0400, 0)
+                self._decoded_values.get(self._machine_status_address, 0)
                 & rdap.MACHINE_STATUS_JOB_RUNNING[0]
             )
 

@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Version bump to 0.25.0 (pre-release).
+- **Internal refactor:** `RdDriver` no longer hard-codes the machine-status
+  memory address (`0x0400`). `_build_status_map()` resolves
+  `MEM_MACHINE_STATUS` through the MT mnemonic table and stores it as
+  `_machine_status_address`; `_machine_status_bits()`, the reply handler, and
+  `_job_running()` use that resolved value. No behavior or API change.
 - **Non-breaking structural refactor:** `GlueScript` moved from
   `ruida_pa/ruidadriver/rd_gluescript.py` to `ruida_pa/rpascript/gluescript.py`
   and switched from a mixin consumed by inheritance (`class RdDriver(GlueScript)`
