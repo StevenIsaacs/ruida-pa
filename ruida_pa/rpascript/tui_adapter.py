@@ -5085,8 +5085,9 @@ class TuiAdapter(App):
         Args:
             event: Status event or status-dict payload from the driver.
             seq: Monotonic per-kind sequence number stamped by the driver at
-                emission time; unused here (the TUI consumes events as they
-                arrive and does not require gap detection).
+                emission time; displayed as a ``#N`` prefix on status log
+                lines (the TUI consumes events as they arrive and does not
+                require gap detection).
         """
         # --- Data updates (direct, thread-safe via GIL) ---
         if isinstance(event, dict):
@@ -5137,14 +5138,14 @@ class TuiAdapter(App):
                         "Unknown status key in StatusDict: %s = %r", key, value
                     )
             self._event_count += 1
-            self._status_log_buffer.append(f"[STATUS] {dict(event)}")
+            self._status_log_buffer.append(f"#{seq} {dict(event)}")
         else:
             # RdStatusEvent — only increment counter directly.
             # _session_disconnected / _session_connected are handled in _update()
             # below, which checks the flag BEFORE setting it.
             self._event_count += 1
             if self._logging_enabled or event in _ALWAYS_STATUS_EVENTS:
-                self._status_log_buffer.append(f"[STATUS] {event.value}")
+                self._status_log_buffer.append(f"#{seq} {event.value}")
 
         # --- UI updates (via message pump) ---
         def _update() -> None:

@@ -71,8 +71,8 @@ running.
 ┌────────────────────────────────────────────────────┐
 │  Ruida Script TUI v0.23.0               [Header]   │
 ├───────────────────────────┬────────────────────────┤
-│                           │  [STATUS] CONNECTED     │
-│  Log Area                 │  [STATUS] PING_SENT     │
+│                           │  #7 CONNECTED           │
+│  Log Area                 │  #8 PING_SENT           │
 │  (RichLog, 1000 lines)    │  [REPLY] 0x057E: 42   │
 │                           │                        │
 │  [SCRIPT] session start   │  ── status/reply ──    │
@@ -756,8 +756,8 @@ Imported 1423 lines from rdworks-test.log
 
 # Connect and execute
 session start host=192.168.1.100
-[STATUS] PING_REPLIED
-[STATUS] CONNECTED
+#12 PING_REPLIED
+#13 CONNECTED
 
 /run
 [SCRIPT] Executing loaded script (478 lines)...

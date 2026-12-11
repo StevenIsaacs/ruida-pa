@@ -58,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and attribute remains available directly on `RdDriver`/`RpcRdDriver` (now
   delegated, with the job-running guard applied in the delegating stubs), so
   existing app adapters see no API change.
+- **TUI status log format:** driver-event lines are now prefixed with their
+  per-kind sequence number (`#N`, e.g. `#7 CONNECTED`) instead of `[STATUS]`;
+  connection-monitor diagnostics keep the `[STATUS]` prefix.
 
 ## [0.24.0] - 2026-10-30
 
