@@ -16,6 +16,15 @@ from ruida_pa.ruidadriver.ruida_driver import RdDriver
 from ruida_pa.rpascript.tui_adapter import TuiAdapter
 
 
+def _status_collector(sink):
+    """Build a two-arg status listener that records only the event.
+
+    RdDriver status listeners are invoked as ``(event, seq)``; sequence
+    semantics are covered by dedicated tests in test_event_sequence_numbers.py.
+    """
+    return lambda event, seq: sink.append(event)
+
+
 def _fake_session(monkeypatch):
     """Monkeypatch RdSession with fakes that support the real runner lifecycle."""
     status = Mock()
@@ -44,7 +53,7 @@ def _fake_session(monkeypatch):
 def test_register_before_connect_replays_disconnected():
     driver = RdDriver()
     events = []
-    driver.register_status_listener(events.append)
+    driver.register_status_listener(_status_collector(events))
     assert events == [RdStatusEvent.DISCONNECTED]
 
 
@@ -55,7 +64,7 @@ def test_register_after_disconnect_replays_disconnected(monkeypatch):
     driver.connect(network_host="192.168.1.100")
     driver.disconnect()
     events = []
-    driver.register_status_listener(events.append)
+    driver.register_status_listener(_status_collector(events))
     assert events == [RdStatusEvent.DISCONNECTED]
 
 
@@ -63,7 +72,7 @@ def test_disconnect_emits_terminal_disconnected(monkeypatch):
     _fake_session(monkeypatch)
     driver = RdDriver()
     events = []
-    driver.register_status_listener(events.append)
+    driver.register_status_listener(_status_collector(events))
     events.clear()
     driver.connect(network_host="192.168.1.100")
     driver.disconnect()
@@ -74,7 +83,7 @@ def test_disconnect_is_idempotent_for_terminal_event(monkeypatch):
     _fake_session(monkeypatch)
     driver = RdDriver()
     events = []
-    driver.register_status_listener(events.append)
+    driver.register_status_listener(_status_collector(events))
     events.clear()
     driver.connect(network_host="192.168.1.100")
     driver.disconnect()
@@ -86,12 +95,13 @@ def test_listeners_persist_across_disconnect_and_reconnect(monkeypatch):
     _fake_session(monkeypatch)
     driver = RdDriver()
     events = []
-    driver.register_status_listener(events.append)
+    listener = _status_collector(events)
+    driver.register_status_listener(listener)
     events.clear()
     driver.connect(network_host="192.168.1.100")
     driver.disconnect()
     assert events == [RdStatusEvent.DISCONNECTED]
-    assert driver._status_listeners == [events.append]
+    assert driver._status_listeners == [listener]
 
     driver.connect(network_host="192.168.1.100")
     driver._on_status_event(RdStatusEvent.CONNECTED)
@@ -240,7 +250,7 @@ def test_tui_driver_replacement_listener_receives_disconnected_replay():
     adapter = TuiAdapter()
     adapter._ruida_driver = adapter._create_driver()
     events = []
-    adapter.register_status_listener(events.append)
+    adapter.register_status_listener(_status_collector(events))
     events.clear()
 
     adapter._release_driver()

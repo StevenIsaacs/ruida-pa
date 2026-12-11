@@ -328,9 +328,18 @@ no-op).
 
 | Method | Callback Signature | When Called |
 |--------|-------------------|-------------|
-| `register_status_listener` | `Callable[[RdStatusEvent \| StatusDict], None]` | Session events (CONNECTED, DISCONNECTED) and machine status changes (position, status bits) |
-| `register_error_listener` | `Callable[[str], None]` | Script encoding/parsing/execution errors; VmRSS warnings |
-| `register_reply_listener` | `Callable[[list[str]], None]` | Formatted reply strings for non-handled GET_SETTING commands |
+| `register_status_listener` | `Callable[[RdStatusEvent \| StatusDict, int], None]` | Session events (CONNECTED, DISCONNECTED) and machine status changes (position, status bits) |
+| `register_error_listener` | `Callable[[str, int], None]` | Script encoding/parsing/execution errors; VmRSS warnings |
+| `register_reply_listener` | `Callable[[list[str], int], None]` | Formatted reply strings for non-handled GET_SETTING commands |
+
+Every callback receives a second argument *seq*: a monotonic per-kind
+sequence number stamped by the driver at emission time (status, error, and
+reply counters are independent; each starts at 0 and the first stamped event
+carries `1`). Gaps in an observed stream indicate dropped delivery. In RPC
+mode (`RpcRdDriver`) events are delivered to callbacks in strict sequence
+order via a built-in client-side dispatcher; in Direct mode delivery across
+producer threads may interleave — adapters requiring strict order should wrap
+their callback with `SequencedDispatcher` (see the integration guide §2.3).
 
 ### 4.1 Persistence and Current-State Replay
 
@@ -587,8 +596,8 @@ class StatusDict(TypedDict, total=False):
 from ruida_pa.ruidadriver.ruida_driver import RdDriver
 
 driver = RdDriver()
-driver.register_status_listener(lambda e: print(f"[STATUS] {e}"))
-driver.register_error_listener(lambda m: print(f"[ERROR] {m}"))
+driver.register_status_listener(lambda e, seq: print(f"[STATUS] {e} (seq={seq})"))
+driver.register_error_listener(lambda m, seq: print(f"[ERROR] {m} (seq={seq})"))
 
 if not driver.connect(network_host="192.168.1.100"):
     print("Connection will retry in background...")
@@ -610,7 +619,7 @@ class MyApp:
         self.driver.register_status_listener(self._on_status)
         self.driver.register_error_listener(self._on_error)
 
-    def _on_status(self, event: RdStatusEvent | StatusDict) -> None:
+    def _on_status(self, event: RdStatusEvent | StatusDict, seq: int) -> None:
         if isinstance(event, RdStatusEvent):
             print(f"Session: {event.value}")
             if event == RdStatusEvent.CONNECTED:
@@ -624,7 +633,7 @@ class MyApp:
                 if not isinstance(raw, bool):  # skip bool bit keys
                     print(f"  {key}: {formatted}")
 
-    def _on_error(self, message: str) -> None:
+    def _on_error(self, message: str, seq: int) -> None:
         print(f"Error: {message}")
 
     def run(self, host: str) -> None:
@@ -641,12 +650,12 @@ In a Textual application, use `call_from_thread()` to bridge background
 thread callbacks to the asyncio event loop:
 
 ```python
-def on_status_event(self, event: RdStatusEvent | StatusDict) -> None:
-    self.call_from_thread(self._handle_status, event)
+def on_status_event(self, event: RdStatusEvent | StatusDict, seq: int) -> None:
+    self.call_from_thread(self._handle_status, event, seq)
 
-def _handle_status(self, event):
+def _handle_status(self, event, seq):
     # Runs on the asyncio thread — safe to update widgets
-    self.status_log.write(f"[STATUS] {event}")
+    self.status_log.write(f"[STATUS] {event} (seq={seq})")
 ```
 
 ---

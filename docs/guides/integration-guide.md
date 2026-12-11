@@ -63,8 +63,8 @@ the live connection.
 from ruida_pa.ruidadriver.ruida_driver import RdDriver
 
 driver = RdDriver()
-driver.register_status_listener(lambda e: print(f"[STATUS] {e}"))
-driver.register_error_listener(lambda e: print(f"[ERROR] {e}"))
+driver.register_status_listener(lambda e, seq: print(f"[STATUS] {e} (seq={seq})"))
+driver.register_error_listener(lambda e, seq: print(f"[ERROR] {e} (seq={seq})"))
 
 # Build a job — GlueScript methods, delegated by RdDriver and called
 # directly on the driver instance.
@@ -145,26 +145,65 @@ All three register methods are thread-safe and each has a matching
 `unregister_*` method. Unregistering a listener that was never registered
 is a silent no-op.
 
-| Method                     | Callback Signature                              | When Called                                                                                 |
-| -------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `register_status_listener` | `Callable[[RdStatusEvent \| StatusDict], None]` | Session events (CONNECTED, DISCONNECTED) and machine status changes (position, status bits) |
-| `register_error_listener`  | `Callable[[str], None]`                         | Script encoding/parsing/execution errors; VmRSS warnings                                    |
-| `register_reply_listener`  | `Callable[[list[str]], None]`                   | Formatted reply strings for non-handled GET_SETTING commands                                |
+| Method                     | Callback Signature                                          | When Called                                                                                 |
+| -------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `register_status_listener` | `Callable[[RdStatusEvent \| StatusDict, int], None]`        | Session events (CONNECTED, DISCONNECTED) and machine status changes (position, status bits) |
+| `register_error_listener`  | `Callable[[str, int], None]`                                | Script encoding/parsing/execution errors; VmRSS warnings                                    |
+| `register_reply_listener`  | `Callable[[list[str], int], None]`                          | Formatted reply strings for non-handled GET_SETTING commands                                |
+
+**Sequence numbers:** every callback receives a second argument, *seq* — a
+monotonic per-kind sequence number stamped by the driver at emission time.
+The status, error, and reply counters are independent of each other; each
+counter starts at 0 and the first stamped event carries `1`. Gaps in an
+observed stream (e.g. `2, 3, 6`) indicate dropped delivery — over RPC this
+can happen when the server's callback queue overflows under backpressure.
+
+**Ordering semantics:**
+- **RPC mode (`RpcRdDriver`):** events are delivered to your callback in
+  strict sequence order. The client wraps each registered callback in a
+  built-in `SequencedDispatcher` that buffers out-of-order arrivals (rpyc
+  dispatches callbacks concurrently) and flushes contiguous runs in order.
+  See §3.5 for the gap policy and resync guidance.
+- **Direct mode (`RdDriver`):** delivery across producer threads may
+  interleave — each emission is stamped atomically, but two threads can
+  reach your callback out of stamp order. Adapters that require strict
+  ordering should wrap their callback with `SequencedDispatcher`:
+
+```python
+from ruida_pa.rpalib.sequenced_dispatch import SequencedDispatcher
+
+def on_gap(missing: list[int]) -> None:
+    # Events were abandoned after the gap policy expired — resync from
+    # the driver's authoritative snapshot instead of trusting the stream.
+    print(f"gap: skipped {missing}; resyncing")
+    status = driver.current_status  # or machine_status / a fresh query
+
+dispatcher = SequencedDispatcher(handle_event, on_gap=on_gap)
+driver.register_status_listener(dispatcher)
+# ... later, with the SAME callable object you registered:
+driver.unregister_status_listener(dispatcher)
+```
+
+The dispatcher adopts the first sequence number it observes (it does not
+assume streams start at 1), buffers up to `max_pending` payloads (default
+256), and evicts a stalled gap after `gap_timeout` seconds per buffered
+payload (default 5.0) — calling `on_gap` once per abandoned batch, then
+continuing with the next contiguous run. Duplicate arrivals are dropped.
 
 **Important threading rules:**
 - Listener callbacks fire from **background threads** (runner thread or handshake thread). UI applications must use thread-safe dispatch (e.g., `call_from_thread()` in Textual, `invokeLater()` in Qt).
 - All listener lists are copied under `RLock` before iteration. Each callback is individually guarded — one faulty callback cannot block other listeners.
-- Listeners can be registered **before** `connect()` (directly on `RdDriver`, and via the TUI/RPC adapter which buffers registrations until a driver exists) and **persist across** `connect()`/`disconnect()` cycles. A newly registered status listener immediately receives the driver's current state: `TRANSPORT_*` + `CONNECTED` when connected, or `DISCONNECTED` when not. No past *event history* is replayed — only the current connection state.
+- Listeners can be registered **before** `connect()` (directly on `RdDriver`, and via the TUI/RPC adapter which buffers registrations until a driver exists) and **persist across** `connect()`/`disconnect()` cycles. A newly registered status listener immediately receives the driver's current state: `TRANSPORT_*` + `CONNECTED` when connected, or `DISCONNECTED` when not. No past *event history* is replayed — only the current connection state. Replayed events carry sequence numbers like any other emission.
 
 **UI-framework bridge pattern:**
 
 ```python
-def on_status_event(self, event: RdStatusEvent | StatusDict) -> None:
-    self.call_from_thread(self._handle_status, event)
+def on_status_event(self, event: RdStatusEvent | StatusDict, seq: int) -> None:
+    self.call_from_thread(self._handle_status, event, seq)
 
-def _handle_status(self, event):
+def _handle_status(self, event, seq):
     # Runs on the asyncio thread — safe to update widgets
-    self.status_log.write(f"[STATUS] {event}")
+    self.status_log.write(f"[STATUS] {event} (seq={seq})")
 ```
 
 ### 2.4 Script Execution
@@ -590,8 +629,10 @@ rpc_driver = RpcRdDriver()
 
 # Register listeners — netref callbacks (see §3.5). Can be registered at any
 # time; the current connection state is replayed to late-joining listeners.
-rpc_driver.register_status_listener(lambda e: print(f"[STATUS] {e}"))
-rpc_driver.register_error_listener(lambda e: print(f"[ERROR] {e}"))
+# Callbacks receive (payload, seq) and are delivered in strict sequence order
+# via a built-in client-side dispatcher.
+rpc_driver.register_status_listener(lambda e, seq: print(f"[STATUS] {e} (seq={seq})"))
+rpc_driver.register_error_listener(lambda e, seq: print(f"[ERROR] {e} (seq={seq})"))
 
 # For a token-configured server, pass the token the server operator configured:
 #     rpc_driver = RpcRdDriver(token="s3cret!t0k3n")
@@ -628,7 +669,7 @@ rpc_driver.connect(network_host="192.168.1.100")
 rpc_driver.run_job()
 ```
 
-**Listener registration over RPC:** `register_status_listener`, `register_error_listener`, and `register_reply_listener` work identically over RPC — the callback is a netref proxy that the server invokes on the client side (see §3.5 for threading and serialization caveats). Listeners can be registered before or after `connect()`; a newly registered status listener immediately receives the driver's current connection state (`CONNECTED`/transport or `DISCONNECTED`). Listeners persist across `connect()`/`disconnect()` cycles.
+**Listener registration over RPC:** `register_status_listener`, `register_error_listener`, and `register_reply_listener` work identically over RPC — the callback is a netref proxy that the server invokes on the client side (see §3.5 for threading and serialization caveats). Callbacks receive `(payload, seq)` and are delivered in **strict sequence order**: each registration is wrapped client-side in a `SequencedDispatcher` that buffers out-of-order rpyc arrivals and flushes contiguous runs in order. Listeners can be registered before or after `connect()`; a newly registered status listener immediately receives the driver's current connection state (`CONNECTED`/transport or `DISCONNECTED`). Listeners persist across `connect()`/`disconnect()` cycles.
 
 ### 3.3 Authentication Details
 
@@ -667,12 +708,15 @@ Listener callbacks (`register_status_listener`, `register_error_listener`, `regi
 - Plain functions, lambdas, and instance methods all work as callbacks
 - Multiple callbacks can be registered simultaneously
 - Callbacks execute on the client side in the client's RPyC connection thread
+- **Sequenced delivery is transparent:** every callback receives `(payload, seq)` — a monotonic per-kind sequence number stamped by the server-side driver (status, error, and reply counters are independent; the first stamped event carries `1`). Although rpyc dispatches callbacks concurrently with no ordering guarantee, `RpcRdDriver` wraps each registration in a client-side `SequencedDispatcher`: out-of-order arrivals are buffered and flushed to your callback in strict sequence order. You never need to reorder events yourself.
 
 **What to watch for:**
 - **Threading:** Callbacks fire from the server's dispatch thread. Long-running callbacks block the server for that connection. Keep callbacks fast or use your own thread pool.
 - **Exceptions:** Exceptions raised in callbacks are caught and logged by `RpycTuiService` with a warning — they don't crash the server. Your callback should handle its own errors.
 - **Serialization:** Arguments passed to callbacks must be serializable by RPyC. Basic types (`str`, `int`, `list`, `dict`), `bytearray`, and netrefs work. Custom objects may need explicit serialization.
-- **Current state is replayed, history is not:** A status listener registered at any time (before connect, mid-session, or after disconnect) immediately receives the driver's current connection state (`CONNECTED`/transport or `DISCONNECTED`). Past events that occurred before registration are not replayed.
+- **Current state is replayed, history is not:** A status listener registered at any time (before connect, mid-session, or after disconnect) immediately receives the driver's current connection state (`CONNECTED`/transport or `DISCONNECTED`). Past events that occurred before registration are not replayed. Replayed events carry sequence numbers like live emissions.
+- **Gap policy:** if events are genuinely lost (e.g. server callback-queue overflow under backpressure), the dispatcher waits up to `gap_timeout` seconds per buffered payload (default 5.0) and at most `max_pending` payloads (default 256) before abandoning the stalled prefix — your callback then resumes at the next contiguous run, and a warning naming the skipped sequence numbers is logged through the `ruida_pa.rpalib.rpyc_client` logger. Treat a gap as "state may be stale": re-read `current_status` / `machine_status` from the server to resync rather than trusting the stream. Adapters that need custom resync behavior (instead of the default warning) can register their own `SequencedDispatcher` with an `on_gap` hook directly on the service root — see §2.3 for the usage pattern.
+- **Re-registration resets ordering state:** each `register_*_listener` call creates a fresh dispatcher that adopts the first sequence number it observes. This matters after a server-side driver recreation (which restarts its counters): unregister and re-register your listeners so the new stream is adopted from its true start instead of being judged against stale high-water marks.
 
 ### 3.6 Head/Tail Script Management via RPC
 

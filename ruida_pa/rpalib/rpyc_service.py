@@ -7,6 +7,8 @@ authentication and TLS support:
 - head/tail script management: set/get_head_script, set/get_tail_script
 - listeners: register/unregister_status_listener,
   register/unregister_error_listener, register/unregister_reply_listener
+  (remote listeners are invoked as ``listener(payload, seq)`` — the driver's
+  monotonic per-kind sequence number travels alongside each event)
 - driver control: set_protect, protect_enabled, decode_status_value
 - properties: is_connected, machine_status, current_status
 - static format utilities: format_reply_value, format_reply,
@@ -120,16 +122,20 @@ class RpycTuiService(rpyc.Service):
         and returns immediately. Prevents backpressure on the callback queue
         when the client is slow to serve the connection.
 
+        Queue entries are ``(listener, args)`` pairs; ``args`` is a tuple
+        expanded into the netref call (e.g. ``(converted_payload, seq)``),
+        so remote listeners receive the sequence number alongside the event.
+
         Terminates if the TuiAdapter has been garbage collected — continuing
         to process callbacks with a dead adapter would cause silent failures.
         """
         while True:
             try:
-                listener, arg = self._callback_queue.get(timeout=1.0)
+                listener, args = self._callback_queue.get(timeout=1.0)
                 try:
                     # Non-blocking netref call — fire and forget
                     async_listener = rpyc.async_(listener)
-                    async_listener(arg)
+                    async_listener(*args)
                 except RuntimeError:
                     # Netref RuntimeError = client disconnected, not adapter-GC.
                     # Log through adapter (best-effort) and continue processing
@@ -156,21 +162,27 @@ class RpycTuiService(rpyc.Service):
                 except RuntimeError:
                     raise
 
-    def _fire_async(self, listener: Callable, arg: Any, label: str) -> None:
+    def _fire_async(self, listener: Callable, args: tuple, label: str) -> None:
         """Queue a callback for async delivery on the shared callback thread.
 
         The callback thread uses rpyc.async_() for truly non-blocking
         netref calls, so queued events are processed rapidly without
         waiting for client responses. Queue overflow drains oldest events.
+
+        Args:
+            listener: Remote callable (netref) to invoke.
+            args: Tuple expanded into the call — e.g. ``(payload, seq)`` so
+                remote listeners receive the driver's sequence number.
+            label: Kind label used in overflow log messages.
         """
         self._ensure_callback_thread_started()
         try:
-            self._callback_queue.put_nowait((listener, arg))
+            self._callback_queue.put_nowait((listener, args))
         except queue.Full:
             # Drop the oldest event to make room for the newest
             try:
                 self._callback_queue.get_nowait()
-                self._callback_queue.put_nowait((listener, arg))
+                self._callback_queue.put_nowait((listener, args))
             except queue.Empty:
                 pass  # raced with consumer — event was already processed
             try:
@@ -742,7 +754,7 @@ class RpycTuiService(rpyc.Service):
 
     def exposed_register_status_listener(self, listener: Callable) -> None:
         self._rpc_info(f"[RPC] RPC register_status_listener({listener!r})")
-        def wrapper(event):
+        def wrapper(event, seq):
             try:
                 # Convert non-serializable types to brine-dumpable forms
                 if isinstance(event, str):
@@ -751,8 +763,9 @@ class RpycTuiService(rpyc.Service):
                     converted = dict(event)  # StatusDict → plain dict
                 else:
                     converted = event.name   # RdStatusEvent enum → str name
-                # Fire on background thread to avoid blocking status monitor
-                self._fire_async(listener, converted, "status")
+                # Fire on background thread to avoid blocking status monitor;
+                # the sequence number travels alongside the payload.
+                self._fire_async(listener, (converted, seq), "status")
             except Exception as e:
                 self._adapter._log_warning(f"[RPC] status callback error: {e}")
         # Store (proxy, wrapper) pair per-connection for disconnect cleanup
@@ -767,10 +780,11 @@ class RpycTuiService(rpyc.Service):
 
     def exposed_register_error_listener(self, listener: Callable) -> None:
         self._rpc_info(f"[RPC] RPC register_error_listener({listener!r})")
-        def wrapper(msg):
+        def wrapper(msg, seq):
             try:
-                # Fire on background thread to avoid blocking caller
-                self._fire_async(listener, msg, "error")
+                # Fire on background thread to avoid blocking caller;
+                # the sequence number travels alongside the payload.
+                self._fire_async(listener, (msg, seq), "error")
             except Exception as e:
                 self._adapter._log_warning(f"[RPC] error callback error: {e}")
         # Store (proxy, wrapper) pair per-connection for disconnect cleanup
@@ -785,12 +799,13 @@ class RpycTuiService(rpyc.Service):
 
     def exposed_register_reply_listener(self, listener: Callable) -> None:
         self._rpc_info(f"[RPC] RPC register_reply_listener({listener!r})")
-        def wrapper(replies):
+        def wrapper(replies, seq):
             try:
                 # list[str] is not brine-dumpable; tuple[str, ...] is
                 converted = tuple(replies)
-                # Fire on background thread to avoid blocking caller
-                self._fire_async(listener, converted, "reply")
+                # Fire on background thread to avoid blocking caller;
+                # the sequence number travels alongside the payload.
+                self._fire_async(listener, (converted, seq), "reply")
             except Exception as e:
                 self._adapter._log_warning(f"[RPC] reply callback error: {e}")
         # Store (proxy, wrapper) pair per-connection for disconnect cleanup

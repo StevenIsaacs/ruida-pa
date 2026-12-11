@@ -1044,7 +1044,7 @@ class TuiAdapter(App):
         # next driver when one is created. This lets adapters register
         # listeners before connecting and re-register after disconnecting.
         self._pending_status_listeners: list[Callable] = []
-        self._pending_error_listeners: list[Callable[[str], None]] = []
+        self._pending_error_listeners: list[Callable[[str, int], None]] = []
         self._pending_reply_listeners: list[Callable] = []
         self._last_network_host: str = ""
         self._last_usb_device: str = ""
@@ -5075,12 +5075,18 @@ class TuiAdapter(App):
     # AppAdapter-compatible interface (called from driver background thread)
     # ------------------------------------------------------------------
 
-    def on_status_event(self, event: RdStatusEvent | StatusDict) -> None:
+    def on_status_event(self, event: RdStatusEvent | StatusDict, seq: int) -> None:
         """Handle a status event from the driver.
 
         Called from the driver's background thread. Updates data dicts directly
         (thread-safe via GIL) so _update_status_bar() can read fresh data even
         when the message pump is busy. UI updates go through post_message(Callback).
+
+        Args:
+            event: Status event or status-dict payload from the driver.
+            seq: Monotonic per-kind sequence number stamped by the driver at
+                emission time; unused here (the TUI consumes events as they
+                arrive and does not require gap detection).
         """
         # --- Data updates (direct, thread-safe via GIL) ---
         if isinstance(event, dict):
@@ -5193,11 +5199,17 @@ class TuiAdapter(App):
 
         self.post_message(Callback(_update))
 
-    def on_reply_data(self, replies: list[str]) -> None:
+    def on_reply_data(self, replies: list[str], seq: int) -> None:
         """Handle formatted reply data from the driver.
 
         Logs script command replies to the main TUI window.
         Thread-safe: bridges from driver thread to asyncio thread.
+
+        Args:
+            replies: List of formatted reply strings from the driver.
+            seq: Monotonic per-kind sequence number stamped by the driver at
+                emission time; unused here (the TUI displays replies as they
+                arrive and does not require gap detection).
         """
         self.post_message(Callback(lambda: self._write_replies(replies)))
 
@@ -5315,8 +5327,15 @@ class TuiAdapter(App):
                 Callback(functools.partial(self._write_replies, matched))
             )
 
-    def on_error(self, message: str) -> None:
-        """Handle an error condition. Thread-safe via post_message(Callback(...))."""
+    def on_error(self, message: str, seq: int) -> None:
+        """Handle an error condition. Thread-safe via post_message(Callback(...)).
+
+        Args:
+            message: Human-readable error description.
+            seq: Monotonic per-kind sequence number stamped by the driver at
+                emission time; unused here (the TUI displays errors as they
+                arrive and does not require gap detection).
+        """
 
         def _update() -> None:
             self._log_error(message)
@@ -5953,7 +5972,7 @@ class TuiAdapter(App):
         self.run_script(self._loaded_script, auto_checksum=auto_checksum)
 
     def register_status_listener(
-        self, listener: Callable[[RdStatusEvent | StatusDict], None]
+        self, listener: Callable[[RdStatusEvent | StatusDict, int], None]
     ) -> None:
         """Register a status event listener.
 
@@ -5961,6 +5980,9 @@ class TuiAdapter(App):
         underlying driver; when no driver exists (before the first connect,
         or after a disconnect) the listener is buffered and wired onto the
         next driver created by ``_create_driver()``.
+
+        The listener receives ``(event, seq)`` where ``seq`` is the driver's
+        monotonic per-kind status sequence number stamped at emission time.
         """
         if self._ruida_driver is None:
             self._pending_status_listeners.append(listener)
@@ -5969,12 +5991,18 @@ class TuiAdapter(App):
             self._ruida_driver.register_status_listener(listener)
             self._log_info(f"[RPC] register_status_listener({listener!r})")
 
-    def register_error_listener(self, listener: Callable[[str], None]) -> None:
+    def register_error_listener(
+        self, listener: Callable[[str, int], None]
+    ) -> None:
         """Register an error listener.
 
         Emulates RdDriver.register_error_listener(). Delegates to the
         underlying driver when present; otherwise buffers the listener for
         the next driver created by ``_create_driver()``.
+
+        The listener receives ``(message, seq)`` where ``seq`` is the
+        driver's monotonic per-kind error sequence number stamped at
+        emission time.
         """
         if self._ruida_driver is None:
             self._pending_error_listeners.append(listener)
@@ -5983,12 +6011,18 @@ class TuiAdapter(App):
             self._ruida_driver.register_error_listener(listener)
             self._log_info(f"[RPC] register_error_listener({listener!r})")
 
-    def register_reply_listener(self, listener: Callable[[list[str]], None]) -> None:
+    def register_reply_listener(
+        self, listener: Callable[[list[str], int], None]
+    ) -> None:
         """Register a reply listener.
 
         Emulates RdDriver.register_reply_listener(). Delegates to the
         underlying driver when present; otherwise buffers the listener for
         the next driver created by ``_create_driver()``.
+
+        The listener receives ``(replies, seq)`` where ``seq`` is the
+        driver's monotonic per-kind reply sequence number stamped at
+        emission time.
         """
         if self._ruida_driver is None:
             self._pending_reply_listeners.append(listener)
@@ -5998,7 +6032,7 @@ class TuiAdapter(App):
             self._log_info(f"[RPC] register_reply_listener({listener!r})")
 
     def unregister_status_listener(
-        self, listener: Callable[[RdStatusEvent | StatusDict], None]
+        self, listener: Callable[[RdStatusEvent | StatusDict, int], None]
     ) -> None:
         """Remove a previously registered status listener.
 
@@ -6020,7 +6054,7 @@ class TuiAdapter(App):
                     f"(no driver, not buffered)"
                 )
 
-    def unregister_error_listener(self, listener: Callable[[str], None]) -> None:
+    def unregister_error_listener(self, listener: Callable[[str, int], None]) -> None:
         """Remove a previously registered error listener.
 
         Removes from the active driver if present, otherwise from the
@@ -6041,7 +6075,9 @@ class TuiAdapter(App):
                     f"(no driver, not buffered)"
                 )
 
-    def unregister_reply_listener(self, listener: Callable[[list[str]], None]) -> None:
+    def unregister_reply_listener(
+        self, listener: Callable[[list[str], int], None]
+    ) -> None:
         """Remove a previously registered reply listener.
 
         Removes from the active driver if present, otherwise from the

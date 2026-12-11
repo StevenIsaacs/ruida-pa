@@ -296,8 +296,8 @@ An application does not call `RdDriver` directly; it uses an **application-speci
 from ruida_pa.ruidadriver.ruida_driver import RdDriver
 
 driver = RdDriver()
-driver.register_status_listener(lambda e: print(f"[STATUS] {e}"))
-driver.register_error_listener(lambda e: print(f"[ERROR] {e}"))
+driver.register_status_listener(lambda e, seq: print(f"[STATUS] {e} (seq={seq})"))
+driver.register_error_listener(lambda e, seq: print(f"[ERROR] {e} (seq={seq})"))
 
 driver.declare_job("Panel Cut", ref_point="MACHINE")
 driver.declare_layer("Engrave", "#000000", mode="VECTOR",

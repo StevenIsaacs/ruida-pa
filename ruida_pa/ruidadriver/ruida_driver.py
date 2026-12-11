@@ -137,8 +137,15 @@ class RdDriver:
         self._script_queue: queue.Queue = queue.Queue()
         self._runner_thread: threading.Thread | None = None
         self._status_listeners: list[Callable] = []
-        self._error_listeners: list[Callable[[str], None]] = []
+        self._error_listeners: list[Callable[[str, int], None]] = []
         self._reply_listeners: list[Callable] = []
+        # Monotonic per-kind event sequence numbers, stamped at emission by
+        # the _emit_status/_emit_error/_emit_replies choke points. Each kind
+        # has an independent counter starting at 0; gaps in a consumer's
+        # observed stream indicate dropped delivery.
+        self._status_seq: int = 0
+        self._error_seq: int = 0
+        self._reply_seq: int = 0
         self._lock: threading.RLock = threading.RLock()
         self._shutdown: threading.Event = threading.Event()
         self._cancel_flag: bool = False
@@ -414,9 +421,16 @@ class RdDriver:
         return RdStatusEvent.TRANSPORT_UDP
 
     def register_status_listener(
-        self, listener: Callable[[RdStatusEvent | StatusDict], None]
+        self, listener: Callable[[RdStatusEvent | StatusDict, int], None]
     ) -> None:
         """Register a listener for RdStatusEvent notifications. Thread-safe.
+
+        The listener is invoked as ``listener(event, seq)`` where *seq* is a
+        per-kind monotonic status sequence number stamped by the driver at
+        emission time (the counter starts at 0; the first stamped event
+        carries 1). Status, error, and reply counters are independent of
+        each other; gaps in an observed stream indicate dropped delivery
+        (e.g. RPC callback-queue overflow).
 
         The driver's current connection state is replayed to the new
         listener so it is immediately informed of the state, whether the
@@ -426,6 +440,7 @@ class RdDriver:
           replayed.
         - Not connected (no session, or disconnected): DISCONNECTED is
           replayed.
+        Replayed events carry sequence numbers like any other emission.
 
         Listeners persist on the driver across connect()/disconnect()
         cycles — they are never cleared by the lifecycle methods.
@@ -434,30 +449,47 @@ class RdDriver:
             self._status_listeners.append(listener)
             session = self._session
 
-        # Replay current connection state to late-joining listener
+        # Replay current connection state to late-joining listener. Each
+        # replayed event is stamped with its own status sequence number so
+        # the new listener's stream stays monotonic with live emissions.
         if session is not None and session.is_connected:
             transport_event = RdDriver._transport_event(session)
             replay_events = (transport_event, RdStatusEvent.CONNECTED)
         else:
             replay_events = (RdStatusEvent.DISCONNECTED,)
         for event in replay_events:
+            with self._lock:
+                self._status_seq += 1
+                seq = self._status_seq
             try:
-                listener(event)
+                listener(event, seq)
             except Exception:
                 pass  # Isolate bad callbacks
 
-    def register_error_listener(self, listener: Callable[[str], None]) -> None:
-        """Register a listener for error message notifications. Thread-safe."""
+    def register_error_listener(self, listener: Callable[[str, int], None]) -> None:
+        """Register a listener for error message notifications. Thread-safe.
+
+        The listener is invoked as ``listener(message, seq)`` with a per-kind
+        monotonic error sequence number stamped at emission (independent of
+        the status and reply counters).
+        """
         with self._lock:
             self._error_listeners.append(listener)
 
-    def register_reply_listener(self, listener: Callable[[list[str]], None]) -> None:
-        """Register a listener for raw reply data notifications. Thread-safe."""
+    def register_reply_listener(
+        self, listener: Callable[[list[str], int], None]
+    ) -> None:
+        """Register a listener for raw reply data notifications. Thread-safe.
+
+        The listener is invoked as ``listener(replies, seq)`` with a per-kind
+        monotonic reply sequence number stamped at emission (independent of
+        the status and error counters).
+        """
         with self._lock:
             self._reply_listeners.append(listener)
 
     def unregister_status_listener(
-        self, listener: Callable[[RdStatusEvent | StatusDict], None]
+        self, listener: Callable[[RdStatusEvent | StatusDict, int], None]
     ) -> None:
         """Remove a previously registered status listener. Thread-safe."""
         with self._lock:
@@ -466,7 +498,7 @@ class RdDriver:
             except ValueError:
                 pass
 
-    def unregister_error_listener(self, listener: Callable[[str], None]) -> None:
+    def unregister_error_listener(self, listener: Callable[[str, int], None]) -> None:
         """Remove a previously registered error listener. Thread-safe."""
         with self._lock:
             try:
@@ -474,7 +506,7 @@ class RdDriver:
             except ValueError:
                 pass
 
-    def unregister_reply_listener(self, listener: Callable[[list[str]], None]) -> None:
+    def unregister_reply_listener(self, listener: Callable[[list[str], int], None]) -> None:
         """Remove a previously registered reply listener. Thread-safe."""
         with self._lock:
             try:
@@ -494,12 +526,64 @@ class RdDriver:
     # ---- Internal Callbacks ----
 
     def _on_status_event(self, event: RdStatusEvent | StatusDict) -> None:
-        """Forward RdStatus events to registered listeners. Thread-safe via copy-on-iterate."""
+        """Forward RdStatus events to registered listeners.
+
+        Entry point for session-monitor events (single-argument contract);
+        delegates to :meth:`_emit_status`, which stamps the sequence number.
+        Thread-safe via copy-on-iterate.
+        """
+        self._emit_status(event)
+
+    def _emit_status(self, event: RdStatusEvent | StatusDict) -> None:
+        """Stamp *event* with the next status sequence number and deliver it.
+
+        The counter is per-kind (status/error/reply are independent) and
+        starts at 0; it is incremented under ``self._lock`` together with
+        the listener snapshot so numbering matches emission order, meaning
+        the first stamped event carries seq 1. Listeners are invoked outside
+        the lock; delivery across producer threads may still interleave —
+        consumers that require strict ordering use the sequence number
+        (e.g. via ``SequencedDispatcher``).
+        """
         with self._lock:
+            self._status_seq += 1
+            seq = self._status_seq
             listeners = list(self._status_listeners)
         for listener in listeners:
             try:
-                listener(event)
+                listener(event, seq)
+            except Exception:
+                pass  # Isolate bad callbacks
+
+    def _emit_error(self, message: str) -> None:
+        """Stamp *message* with the next error sequence number and deliver it.
+
+        See :meth:`_emit_status` for the sequencing semantics; the error
+        counter is independent of the status and reply counters.
+        """
+        with self._lock:
+            self._error_seq += 1
+            seq = self._error_seq
+            listeners = list(self._error_listeners)
+        for listener in listeners:
+            try:
+                listener(message, seq)
+            except Exception:
+                pass  # Isolate bad callbacks
+
+    def _emit_replies(self, replies: list[str]) -> None:
+        """Stamp *replies* with the next reply sequence number and deliver them.
+
+        See :meth:`_emit_status` for the sequencing semantics; the reply
+        counter is independent of the status and error counters.
+        """
+        with self._lock:
+            self._reply_seq += 1
+            seq = self._reply_seq
+            listeners = list(self._reply_listeners)
+        for listener in listeners:
+            try:
+                listener(replies, seq)
             except Exception:
                 pass  # Isolate bad callbacks
 
@@ -507,15 +591,11 @@ class RdDriver:
         """Inject a status event to all registered listeners.
 
         Useful for testing or simulating connection events without an
-        actual controller session. Thread-safe via copy-on-iterate.
+        actual controller session. The injected event is sequenced like any
+        other status emission (delegates to :meth:`_emit_status`). Thread-safe
+        via copy-on-iterate.
         """
-        with self._lock:
-            listeners = list(self._status_listeners)
-        for listener in listeners:
-            try:
-                listener(event)
-            except Exception:
-                pass  # Isolate bad callbacks
+        self._emit_status(event)
 
     @staticmethod
     def _machine_status_bits(
@@ -741,13 +821,7 @@ class RdDriver:
 
         if forward_replies_raw:
             forward_replies = RdDriver.format_reply_list(forward_replies_raw)
-            with self._lock:
-                listeners = list(self._reply_listeners)
-            for listener in listeners:
-                try:
-                    listener(forward_replies)
-                except Exception:
-                    pass
+            self._emit_replies(forward_replies)
 
     # ---- Script Runner Lifecycle ----
 
@@ -1016,35 +1090,19 @@ class RdDriver:
     def _notify_script_error(self, message: str) -> None:
         """Notify listeners that a script encountered an encoding/parsing error.
 
-        Iterates snapshot of _status_listeners with try/except per callback.
-        Also forwards the error message to registered error listeners.
+        Emits SCRIPT_ERROR to status listeners and the message to error
+        listeners — two independent sequence streams, each stamped at its
+        own emission.
         """
-        with self._lock:
-            listeners = list(self._status_listeners)
-            error_listeners = list(self._error_listeners)
-        for listener in listeners:
-            try:
-                listener(RdStatusEvent.SCRIPT_ERROR)
-            except Exception:
-                pass
-        for listener in error_listeners:
-            try:
-                listener(message)
-            except Exception:
-                pass
+        self._emit_status(RdStatusEvent.SCRIPT_ERROR)
+        self._emit_error(message)
 
     def _notify_script_skipped(self) -> None:
         """Notify listeners that a script was skipped due to disconnect.
 
         Uses existing DISCONNECTED event — no new RdStatusEvent member needed.
         """
-        with self._lock:
-            listeners = list(self._status_listeners)
-        for listener in listeners:
-            try:
-                listener(RdStatusEvent.DISCONNECTED)
-            except Exception:
-                pass
+        self._emit_status(RdStatusEvent.DISCONNECTED)
 
     def _job_running(self) -> bool:
         """Return True while the controller is running a job."""

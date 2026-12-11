@@ -140,6 +140,26 @@ direct-vs-RPC path. The z/u move and cut stubs (``move_z_to``,
 ``move_u_to``, ``cut_z_to``, ``cut_u_to``) raise ``NotImplementedError``
 exactly as the direct driver does.
 
+Sequenced listener delivery
+---------------------------
+``register_status_listener`` / ``register_error_listener`` /
+``register_reply_listener`` wrap the user callback in a
+``SequencedDispatcher`` and register that dispatcher with the server, so
+events reach the callback as ``(payload, seq)`` in strict sequence order
+despite rpyc's unordered asynchronous dispatch. The server-side driver
+stamps every emission with a monotonic per-kind sequence number (the first
+stamped event carries 1); each dispatcher adopts the first seq it observes
+and buffers out-of-order arrivals until the gap fills. Lost events are
+skipped past once the gap policy expires (defaults: 5 s per buffered
+payload, 256-payload cap) and reported as a warning through this module's
+logger; adapters needing custom resynchronization should use
+``SequencedDispatcher`` directly (see ``rpalib.sequenced_dispatch``).
+``unregister_*_listener`` maps the user callback back to its dispatcher
+and forwards the identical instance — netref equality requires the same
+object that was registered. The internal job-running cache listener
+applies a staleness guard on seq so out-of-order arrivals cannot roll the
+cache backwards.
+
 Version reporting
 -----------------
 ``get_version()`` returns the ruida-pa version of the server process, and
@@ -166,6 +186,7 @@ from ruida_pa.rpalib.gluescript_signature import (
     GlueScriptDeltaMismatchError,
     gluescript_signature,
 )
+from ruida_pa.rpalib.sequenced_dispatch import SequencedDispatcher
 from ruida_pa.rpalib.version import __version__
 from ruida_pa.rpascript.gluescript import (
     GlueScript,
@@ -175,6 +196,22 @@ from ruida_pa.rpascript.gluescript import (
 from ruida_pa.ruidadriver.rd_transport import _resolve_network_host
 
 logger = logging.getLogger(__name__)
+
+
+def _make_gap_logger(kind: str) -> Callable[[list[int]], None]:
+    """Build the default ``on_gap`` hook for a listener kind.
+
+    Logs the abandoned sequence numbers as a warning through this module's
+    logger — the recommended resync trigger is re-reading
+    ``current_status``/``machine_status`` from the server.
+    """
+
+    def _on_gap(missing: list[int]) -> None:
+        logger.warning(
+            "RPC %s stream gap — skipped sequence numbers: %s", kind, missing
+        )
+
+    return _on_gap
 
 
 def connect_rpc(
@@ -342,6 +379,18 @@ class RpcRdDriver:
         # never shadows the _job_running() method.
         self._job_running_cache: bool = False
         self._job_running_cache_registered: bool = False
+        # Staleness guard for the cache listener (D9): highest status seq
+        # applied to the cache; events with seq <= this are out-of-order or
+        # duplicate arrivals and are skipped. -1 admits every real event
+        # (the driver stamps its first event with 1).
+        self._last_status_seq: int = -1
+        # Per-kind (user_cb, dispatcher) pairs for listeners registered
+        # through this driver's public API. unregister_* maps the user
+        # callback back to the exact dispatcher instance that was registered
+        # with the server (netref equality requires the identical object).
+        self._status_dispatchers: list[tuple[Callable, SequencedDispatcher]] = []
+        self._error_dispatchers: list[tuple[Callable, SequencedDispatcher]] = []
+        self._reply_dispatchers: list[tuple[Callable, SequencedDispatcher]] = []
 
     def close(self) -> None:
         """Close the owned connection and mark the driver closed.
@@ -532,8 +581,17 @@ class RpcRdDriver:
         self._gluescript._current_layer_overscan = overscan
         self._gluescript._job_complete = bool(self._svc.job_complete())
 
-    def _on_status_event_for_cache(self, event: object) -> None:
-        """Update the job-running cache from status events."""
+    def _on_status_event_for_cache(self, event: object, seq: int) -> None:
+        """Update the job-running cache from status events.
+
+        Staleness guard: rpyc may dispatch callbacks out of order, so an
+        event whose sequence number is not newer than the last one applied
+        (out-of-order arrival or duplicate) is skipped — the cache must
+        never roll backwards on stale data.
+        """
+        if seq <= self._last_status_seq:
+            return  # Stale or duplicate arrival — a newer event already applied
+        self._last_status_seq = seq
         if isinstance(event, dict):
             if "MACHINE_STATUS_JOB_RUNNING" in event:
                 self._job_running_cache = bool(
@@ -547,6 +605,10 @@ class RpcRdDriver:
         """Return the cached job-running state from status events."""
         if not self._job_running_cache_registered:
             try:
+                # Reset the staleness guard on (re-)registration: a recreated
+                # server-side driver restarts its sequence counter, so an old
+                # high-water mark would skip every fresh event.
+                self._last_status_seq = -1
                 self._svc.register_status_listener(
                     self._on_status_event_for_cache
                 )
@@ -1022,45 +1084,95 @@ class RpcRdDriver:
     def register_status_listener(self, listener: Callable) -> None:
         """Register a status listener on the server-side driver.
 
-        The listener travels over RPC as a netref callback; the server
-        converts events to brine-dumpable forms before firing.
+        The user callback is wrapped in a ``SequencedDispatcher`` that
+        travels to the server as the netref callback; events arrive as
+        ``(payload, seq)`` and are delivered to *listener* in strict
+        sequence order despite rpyc's unordered asynchronous dispatch.
+        Gaps (lost events) are skipped past per the dispatcher's gap policy
+        and logged as a warning through this module's logger.
+
+        The pair ``(listener, dispatcher)`` is tracked so
+        ``unregister_status_listener`` can forward the identical dispatcher
+        instance back to the server (netref equality requires it).
         """
-        self._svc.register_status_listener(listener)
+        dispatcher = SequencedDispatcher(
+            listener, on_gap=_make_gap_logger("status")
+        )
+        self._svc.register_status_listener(dispatcher)
+        self._status_dispatchers.append((listener, dispatcher))
 
     def unregister_status_listener(self, listener: Callable) -> None:
         """Remove a previously registered status listener.
 
-        Listeners are matched by equality over RPC; unregistering with a
-        different-but-equal callable object may not match. Pass the SAME
-        listener object you registered.
+        Maps the user callback back to the dispatcher instance registered
+        for it (first match wins, mirroring the server's pair-removal
+        semantics) and forwards that identical instance over RPC. A silent
+        no-op when the callback was never registered through this driver —
+        only dispatchers travel to the server, so a raw callback could not
+        match anything there anyway.
         """
-        self._svc.unregister_status_listener(listener)
+        for index, (registered_cb, dispatcher) in enumerate(
+            self._status_dispatchers
+        ):
+            if registered_cb == listener:
+                del self._status_dispatchers[index]
+                self._svc.unregister_status_listener(dispatcher)
+                return
 
     def register_error_listener(self, listener: Callable) -> None:
-        """Register an error listener on the server-side driver."""
-        self._svc.register_error_listener(listener)
+        """Register an error listener on the server-side driver.
+
+        Wraps *listener* in a ``SequencedDispatcher`` (see
+        :meth:`register_status_listener` for the ordering and gap semantics);
+        errors arrive as ``(message, seq)``.
+        """
+        dispatcher = SequencedDispatcher(
+            listener, on_gap=_make_gap_logger("error")
+        )
+        self._svc.register_error_listener(dispatcher)
+        self._error_dispatchers.append((listener, dispatcher))
 
     def unregister_error_listener(self, listener: Callable) -> None:
         """Remove a previously registered error listener.
 
-        Listeners are matched by equality over RPC; unregistering with a
-        different-but-equal callable object may not match. Pass the SAME
-        listener object you registered.
+        Maps the user callback back to its dispatcher (first match wins) and
+        forwards the identical instance; silent no-op when unregistered here.
         """
-        self._svc.unregister_error_listener(listener)
+        for index, (registered_cb, dispatcher) in enumerate(
+            self._error_dispatchers
+        ):
+            if registered_cb == listener:
+                del self._error_dispatchers[index]
+                self._svc.unregister_error_listener(dispatcher)
+                return
 
     def register_reply_listener(self, listener: Callable) -> None:
-        """Register a raw-reply listener on the server-side driver."""
-        self._svc.register_reply_listener(listener)
+        """Register a raw-reply listener on the server-side driver.
+
+        Wraps *listener* in a ``SequencedDispatcher`` (see
+        :meth:`register_status_listener` for the ordering and gap semantics);
+        replies arrive as ``(replies, seq)`` where ``replies`` is a tuple of
+        formatted strings (brine-dumpable form chosen by the server).
+        """
+        dispatcher = SequencedDispatcher(
+            listener, on_gap=_make_gap_logger("reply")
+        )
+        self._svc.register_reply_listener(dispatcher)
+        self._reply_dispatchers.append((listener, dispatcher))
 
     def unregister_reply_listener(self, listener: Callable) -> None:
         """Remove a previously registered reply listener.
 
-        Listeners are matched by equality over RPC; unregistering with a
-        different-but-equal callable object may not match. Pass the SAME
-        listener object you registered.
+        Maps the user callback back to its dispatcher (first match wins) and
+        forwards the identical instance; silent no-op when unregistered here.
         """
-        self._svc.unregister_reply_listener(listener)
+        for index, (registered_cb, dispatcher) in enumerate(
+            self._reply_dispatchers
+        ):
+            if registered_cb == listener:
+                del self._reply_dispatchers[index]
+                self._svc.unregister_reply_listener(dispatcher)
+                return
 
     def cancel_script(self) -> None:
         """Cancel queued scripts on the server-side driver.

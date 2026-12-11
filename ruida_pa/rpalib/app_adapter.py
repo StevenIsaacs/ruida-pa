@@ -32,29 +32,37 @@ class AppAdapter(ABC):
         ...
 
     @abstractmethod
-    def on_status_event(self, event: Any) -> None:
+    def on_status_event(self, event: Any, seq: int) -> None:
         """Handle a status event from the driver's RdStatus monitor.
 
         Args:
             event: An RdStatusEvent enum member (CONNECTED, DISCONNECTED, etc.).
+            seq: Monotonic per-kind sequence number stamped by the driver at
+                emission time. Implementations that require strict ordering or
+                gap detection should use it (e.g. via ``SequencedDispatcher``);
+                implementations that do not may ignore it.
         """
         ...
 
     @abstractmethod
-    def on_reply_data(self, replies: list[str]) -> None:
+    def on_reply_data(self, replies: list[str], seq: int) -> None:
         """Handle formatted reply data from the driver.
 
         Args:
             replies: List of formatted reply strings from the driver.
+            seq: Monotonic per-kind sequence number stamped by the driver at
+                emission time (independent of the status/error counters).
         """
         ...
 
     @abstractmethod
-    def on_error(self, message: str) -> None:
+    def on_error(self, message: str, seq: int) -> None:
         """Handle an error condition.
 
         Args:
             message: Human-readable error description.
+            seq: Monotonic per-kind sequence number stamped by the driver at
+                emission time (independent of the status/reply counters).
         """
         ...
 

@@ -1,8 +1,9 @@
 """Test RpcRdDriver job-running cache updated from status events.
 
 The cache is exercised with a mock service root — no real controller and
-no real RPyC server. ``_on_status_event_for_cache`` updates the cache
-from dict status events and resets it on DISCONNECTED/TERMINATED;
+no real RPyC server. ``_on_status_event_for_cache(event, seq)`` updates the
+cache from dict status events (with a staleness guard: only strictly newer
+sequence numbers are applied) and resets it on DISCONNECTED/TERMINATED;
 ``_job_running`` lazily registers the internal listener and returns the
 cached value.
 """
@@ -27,7 +28,7 @@ def test_status_event_sets_flag_and_guards_commands():
     """A True job-running status event guards commands but not job control."""
     svc = _make_mock_svc()
     driver = RpcRdDriver(svc)
-    driver._on_status_event_for_cache({"MACHINE_STATUS_JOB_RUNNING": True})
+    driver._on_status_event_for_cache({"MACHINE_STATUS_JOB_RUNNING": True}, 1)
     assert driver._job_running_cache is True
     assert driver._job_running() is True
     try:
@@ -47,9 +48,9 @@ def test_false_event_clears_flag():
     """A False job-running status event clears the cache and unguards."""
     svc = _make_mock_svc()
     driver = RpcRdDriver(svc)
-    driver._on_status_event_for_cache({"MACHINE_STATUS_JOB_RUNNING": True})
+    driver._on_status_event_for_cache({"MACHINE_STATUS_JOB_RUNNING": True}, 1)
     assert driver._job_running_cache is True
-    driver._on_status_event_for_cache({"MACHINE_STATUS_JOB_RUNNING": False})
+    driver._on_status_event_for_cache({"MACHINE_STATUS_JOB_RUNNING": False}, 2)
     assert driver._job_running_cache is False
     assert driver._job_running() is False
     driver.declare_job("test")  # must not raise
@@ -60,9 +61,9 @@ def test_disconnected_resets_cache_and_registration():
     """A DISCONNECTED event resets the cache and forces lazy re-registration."""
     svc = _make_mock_svc()
     driver = RpcRdDriver(svc)
-    driver._on_status_event_for_cache({"MACHINE_STATUS_JOB_RUNNING": True})
+    driver._on_status_event_for_cache({"MACHINE_STATUS_JOB_RUNNING": True}, 1)
     assert driver._job_running_cache is True
-    driver._on_status_event_for_cache("DISCONNECTED")
+    driver._on_status_event_for_cache("DISCONNECTED", 2)
     assert driver._job_running_cache is False
     assert driver._job_running_cache_registered is False
     # The next _job_running() call re-registers the listener lazily.

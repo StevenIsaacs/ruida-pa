@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection events (CONNECTED, DISCONNECTED, BUSY, etc.) without a live
   controller session. The TUI now supports `/status connection inject <EVENT>`
   for the same purpose; available events listed in help.
+- **Sequenced listener delivery:** `RdDriver` status/error/reply callbacks now
+  receive a monotonic per-kind sequence number — `(event, seq)`,
+  `(message, seq)`, `(replies, seq)` — stamped at emission under the driver
+  lock (first stamped event carries `1`; gaps indicate dropped delivery).
+  New helper `ruida_pa.rpalib.sequenced_dispatch.SequencedDispatcher` buffers
+  out-of-order arrivals and flushes contiguous runs in order, with a gap
+  policy (`max_pending`, `gap_timeout`) and an optional `on_gap` resync hook.
+  `RpcRdDriver` wraps every registered listener in one automatically, so RPC
+  callbacks deliver in strict sequence order despite rpyc's unordered async
+  dispatch; the internal job-running cache listener applies a staleness guard
+  on `seq`.
 
 ### Fixed
 
@@ -26,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Version bump to 0.25.0 (pre-release).
+- **Breaking:** listener callbacks on `RdDriver` and `RpcRdDriver` now take a
+  second argument: status listeners are invoked as `(event, seq)`, error
+  listeners as `(message, seq)`, reply listeners as `(replies, seq)`. Existing
+  single-argument callbacks raise `TypeError` (caught and isolated per the
+  driver's callback-guard policy, but they receive nothing). Migrate by adding
+  a `seq` parameter — RPC-mode listeners additionally get ordered delivery via
+  the built-in dispatcher; Direct-mode adapters needing strict order should
+  wrap with `SequencedDispatcher` (integration guide §2.3).
 - **Internal refactor:** `RdDriver` no longer hard-codes the machine-status
   memory address (`0x0400`). `_build_status_map()` resolves
   `MEM_MACHINE_STATUS` through the MT mnemonic table and stores it as

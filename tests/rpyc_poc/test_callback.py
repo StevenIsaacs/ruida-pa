@@ -17,17 +17,17 @@ received_events = []
 received_errors = []
 received_replies = []
 
-def on_status(event):
-    received_events.append(event)
-    print(f"  [callback] status: {event}")
+def on_status(event, seq):
+    received_events.append((event, seq))
+    print(f"  [callback] status: {event} (seq={seq})")
 
-def on_error(msg):
-    received_errors.append(msg)
-    print(f"  [callback] error: {msg}")
+def on_error(msg, seq):
+    received_errors.append((msg, seq))
+    print(f"  [callback] error: {msg} (seq={seq})")
 
-def on_reply(replies_list):
+def on_reply(replies_list, seq):
     received_replies.extend(replies_list)
-    print(f"  [callback] reply: {replies_list}")
+    print(f"  [callback] reply: {replies_list} (seq={seq})")
 
 
 def _make_mock_driver():
