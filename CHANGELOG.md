@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UV_PUBLISH_TOKEN`; TestPyPI uses `--publish-url https://test.pypi.org/legacy/`.
   `publish.sh` refuses to run inside the Docker container (agents are not allowed
   to publish).
+- **release.sh / release.ps1:** Migrated the wheel step from `pip wheel --no-deps`
+  to `uv build --wheel --out-dir`. `release.sh` refuses to run inside the Docker
+  container (agents are not allowed to release); PyInstaller steps unchanged.
 
 ## [0.24.0] - 2026-10-30
 

@@ -17,6 +17,10 @@ param(
     [switch]$WheelOnly
 )
 
+# Agents are not allowed to release: release.sh refuses to run inside the
+# Docker container (/.dockerenv). This script runs on the host only, so no
+# Windows-equivalent guard is implemented.
+
 if ($DistOnly -and $WheelOnly) {
     Write-Error "--dist-only and --wheel-only are mutually exclusive."
     exit 1
@@ -45,10 +49,12 @@ New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 # --- Build pip wheel ---
 if (-not $DistOnly) {
     Write-Host "--- Building pip wheel ---"
+    $uv = Get-Command uv -ErrorAction SilentlyContinue
+    if (-not $uv) { Write-Error "Install uv (https://docs.astral.sh/uv/): uv not found"; exit 1 }
     python scripts/pypi_readme.py write
     $readmeWritten = ($LASTEXITCODE -eq 0)
     try {
-        pip wheel --no-deps -w $releaseDir .
+        uv build --wheel --out-dir $releaseDir
     }
     finally {
         if ($readmeWritten) {

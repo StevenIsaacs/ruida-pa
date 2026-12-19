@@ -47,6 +47,12 @@ if [ "$_dist_only" = true ] && [ "$_wheel_only" = true ]; then
   exit 1
 fi
 
+# Agents are not allowed to release: refuse to run inside the Docker container.
+if [ -f /.dockerenv ]; then
+  echo "Error: release.sh must not run inside the Docker container (agents are not allowed to release)."
+  exit 1
+fi
+
 # --- Determine version ---
 _version=$(python3 -c "
 try:
@@ -68,9 +74,10 @@ mkdir -p "$_release_dir"
 # --- Build pip wheel ---
 if [ "$_dist_only" = false ]; then
   echo "--- Building pip wheel ---"
+  command -v uv >/dev/null 2>&1 || { echo "Install uv (https://docs.astral.sh/uv/): uv not found"; exit 1; }
   python3 scripts/pypi_readme.py write
   _readme_written=true
-  pip wheel --no-deps -w "$_release_dir" .
+  uv build --wheel --out-dir "$_release_dir"
   _restore_readme
   echo "Wheel built."
   echo ""
