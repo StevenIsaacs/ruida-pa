@@ -30,13 +30,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Agents are not allowed to publish: refuse to run inside the Docker container.
+if [ -f /.dockerenv ]; then
+  echo "Error: publish.sh must not run inside the Docker container (agents are not allowed to publish)."
+  exit 1
+fi
+
 # Check requirements
 command -v python >/dev/null 2>&1 || { echo "Error: python not found"; exit 1; }
-python -c "import build" 2>/dev/null || { echo "Install build: pip install build"; exit 1; }
-
-if [ "$_publish" = true ]; then
-  python -c "import twine" 2>/dev/null || { echo "Install twine: pip install twine"; exit 1; }
-fi
+command -v uv >/dev/null 2>&1 || { echo "Install uv (https://docs.astral.sh/uv/): uv not found"; exit 1; }
 
 # Rewrite the [project] version line in pyproject.toml.
 _set_version () {
@@ -105,17 +107,23 @@ echo "Building RPA v$_version for PyPI..."
 rm -rf dist/ build/ *.egg-info
 python scripts/pypi_readme.py write
 _readme_written=true
-python -m build
+uv build
 _restore_readme
 
 _restore_version
 
 if [ "$_publish" = true ]; then
-  _repo="pypi"
-  [ "$_test" = true ] && _repo="testpypi"
-  echo "Uploading to $_repo..."
-  python -m twine upload --repository "$_repo" dist/*
-  echo "Published to $_repo successfully!"
+  if [ "$_test" = true ]; then
+    echo "Uploading to testpypi..."
+    _token=$(python3 -c "import configparser, os; c = configparser.ConfigParser(); c.read(os.path.expanduser('~/.pypirc')); print(c['testpypi']['password'])")
+    UV_PUBLISH_TOKEN="$_token" uv publish --publish-url https://test.pypi.org/legacy/
+    echo "Published to testpypi successfully!"
+  else
+    echo "Uploading to pypi..."
+    _token=$(python3 -c "import configparser, os; c = configparser.ConfigParser(); c.read(os.path.expanduser('~/.pypirc')); print(c['pypi']['password'])")
+    UV_PUBLISH_TOKEN="$_token" uv publish
+    echo "Published to pypi successfully!"
+  fi
 else
   echo "Build complete. Artifacts in dist/:"
   ls -lh dist/
