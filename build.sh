@@ -28,15 +28,24 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Venv setup
+# .ocd-venv is the agent/dev venv and exists only inside the docker container
+# (/.dockerenv marks the container); outside it, .venv is the user's venv.
 if [[ -z "$VIRTUAL_ENV" ]]; then
-  if [ -d ".venv" ]; then
+  if [ -f /.dockerenv ] && [ -d ".ocd-venv" ]; then
+    source .ocd-venv/bin/activate
+  elif [ -d ".venv" ]; then
     source .venv/bin/activate
   elif [ -d ".venv-bokeh" ]; then
     source .venv-bokeh/bin/activate
   else
     echo "Creating virtual environment..."
-    python -m venv .venv
-    source .venv/bin/activate
+    if [ -f /.dockerenv ]; then
+      python -m venv .ocd-venv
+      source .ocd-venv/bin/activate
+    else
+      python -m venv .venv
+      source .venv/bin/activate
+    fi
   fi
 fi
 

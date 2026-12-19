@@ -9,7 +9,7 @@ description = "RPA Protocol Analyzer - Parse and decode Ruida protocol packets"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = "==3.14.6"
 authors = [
     {name = "Ruida Protocol Analyzer Contributors"}
 ]
@@ -21,10 +21,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering",
     "Topic :: Software Development :: Debuggers",
@@ -34,6 +30,7 @@ dependencies = [
     "pyserial>=3.5",
     "textual>=8.2,<9",
     "rpyc>=6.0",
+    "pyyaml",
 ]
 
 [project.urls]

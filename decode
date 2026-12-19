@@ -80,10 +80,13 @@ _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Venv precedence:
 #   1. $VIRTUAL_ENV if set (user-activated venv)
-#   2. .venv/        (primary development venv)
-#   3. .venv-bokeh/  (legacy migration venv)
+#   2. .ocd-venv/   (agent/dev venv -- container only; /.dockerenv marks the container)
+#   3. .venv/        (legacy development venv)
+#   4. .venv-bokeh/  (legacy migration venv)
 if [[ -z "$VIRTUAL_ENV" ]]; then
-    if [ -d "$_script_dir/.venv" ]; then
+    if [ -f /.dockerenv ] && [ -d "$_script_dir/.ocd-venv" ]; then
+        source "$_script_dir/.ocd-venv/bin/activate"
+    elif [ -d "$_script_dir/.venv" ]; then
         source "$_script_dir/.venv/bin/activate"
     elif [ -d "$_script_dir/.venv-bokeh" ]; then
         source "$_script_dir/.venv-bokeh/bin/activate"

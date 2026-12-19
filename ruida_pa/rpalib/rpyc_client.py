@@ -15,7 +15,7 @@ directly to the server. The constructor opens
 its own TCP connection (via the module-level
 ``connect_rpc()`` helper) when no ``svc`` is supplied; a caller-provided
 connected root (``connect_stream(...).root``, as in
-tests/rpyc_poc/test_auth.py) is still accepted as the first positional
+test/rpyc_poc/test_auth.py) is still accepted as the first positional
 argument, exactly as before.
 
 Token handshake
@@ -30,7 +30,7 @@ by the server authenticator (ruida_pa/rpalib/rpyc_service.py):
   ``ValueError`` — the length prefix is a single byte.
 - ``token=""``: send the documented empty-token prefix ``b"\\x00"``,
   accepted as the localhost path by authenticator-enabled servers.
-  tests/rpyc_poc/test_auth.py's ``_client_connect`` sends ``b"\\x00"``
+  test/rpyc_poc/test_auth.py's ``_client_connect`` sends ``b"\\x00"``
   for ``token=None`` — a convention predating this one, deliberately
   unchanged because that file tests the authenticator itself.
 

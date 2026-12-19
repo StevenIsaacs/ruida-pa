@@ -76,7 +76,9 @@ _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Venv detection (same as decode script)
 if [[ -z "$VIRTUAL_ENV" ]]; then
-    if [ -d "$_script_dir/.venv" ]; then
+    if [ -f /.dockerenv ] && [ -d "$_script_dir/.ocd-venv" ]; then
+        source "$_script_dir/.ocd-venv/bin/activate"
+    elif [ -d "$_script_dir/.venv" ]; then
         source "$_script_dir/.venv/bin/activate"
     elif [ -d "$_script_dir/.venv-bokeh" ]; then
         source "$_script_dir/.venv-bokeh/bin/activate"

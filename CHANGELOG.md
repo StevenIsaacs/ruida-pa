@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the driver runs over RPC. Replaced `dict(netref)` with
   `rpyc.utils.classic.obtain()` to recursively materialize server-side dicts as
   local Python objects.
+- **Mnemonic typo:** Corrected `Verifired` → `Verified` in 27 mnemonic
+  declaration lines in `ruida_protocol.py`; the convention mandates
+  `# Verified <source>`.
+- **CI import:** `.github/workflows/release.yml` now imports `GlueScript` from
+  `ruida_pa.rpascript.gluescript` (moved from `rd_gluescript`), fixing the
+  `ModuleNotFoundError` in the "Verify library imports" step.
 
 ### Changed
 
@@ -39,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and attribute remains available directly on `RdDriver`/`RpcRdDriver` (now
   delegated, with the job-running guard applied in the delegating stubs), so
   existing app adapters see no API change.
+- **Container-aware venv selection:** `decode`, `round-trip`, `bump`, and
+  `build.sh` now use `.ocd-venv` only inside the docker container (detected via
+  `/.dockerenv`), falling back to `.venv` outside. `build.ps1` reverted to
+  `.venv` precedence (never runs in a container).
+- **pyproject.toml:** Added `pyyaml` to `dependencies` to match `requirements.txt`.
+- **Tests directory:** Renamed `tests/` to `test/` (global convention); updated
+  `rpyc_client.py` references.
+- **AGENTS.md / .gitignore:** Updated conventions (`.ocd-venv` container-only,
+  `test/`, `<branch>-dev.md` logs); corrected the CI claim; gitignore claim now
+  references `.gitignore`. Added D5 entries to `.gitignore`.
 
 ## [0.24.0] - 2026-10-30
 

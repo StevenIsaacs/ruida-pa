@@ -15,3 +15,8 @@ docs/plans
 docs/logs
 commit.txt
 .README.md.pypi-backup
+docs/prompts/
+.opencode-home/
+docs/rayforge
+uv.lock
+PR.md
