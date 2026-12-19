@@ -23,13 +23,8 @@ Set-Location $ScriptDir
 $py = Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) { Write-Error "python not found"; exit 1 }
 
-try { python -c "import build" 2>&1 | Out-Null }
-catch { Write-Error "Install build: pip install build"; exit 1 }
-
-if ($Publish) {
-    try { python -c "import twine" 2>&1 | Out-Null }
-    catch { Write-Error "Install twine: pip install twine"; exit 1 }
-}
+$uv = Get-Command uv -ErrorAction SilentlyContinue
+if (-not $uv) { Write-Error "Install uv (https://docs.astral.sh/uv/): uv not found"; exit 1 }
 
 # Rewrite the [project] version line in pyproject.toml.
 function Set-PyProjectVersion {
@@ -81,7 +76,7 @@ try {
     Remove-Item -Recurse -Force "*.egg-info" -ErrorAction SilentlyContinue
     python scripts/pypi_readme.py write
     $readmeWritten = ($LASTEXITCODE -eq 0)
-    python -m build
+    uv build
     if ($readmeWritten) {
         python scripts/pypi_readme.py restore
         $readmeWritten = $false
@@ -99,7 +94,22 @@ finally {
 if ($Publish) {
     $repo = if ($Test) { "testpypi" } else { "pypi" }
     Write-Host "Uploading to $repo..."
-    python -m twine upload --repository $repo dist/*
+    $token = & python -c @"
+import configparser, os
+c = configparser.ConfigParser()
+c.read(os.path.join(os.environ['USERPROFILE'], '.pypirc'))
+print(c['$repo']['password'])
+"@
+    if ($LASTEXITCODE -ne 0 -or -not $token) {
+        Write-Error "Could not extract $repo password from ~/.pypirc"
+        exit 1
+    }
+    $env:UV_PUBLISH_TOKEN = $token.Trim()
+    if ($Test) {
+        uv publish --publish-url https://test.pypi.org/legacy/
+    } else {
+        uv publish
+    }
     Write-Host "Published to $repo successfully!"
 } else {
     Write-Host "Build complete. Artifacts in dist/:"

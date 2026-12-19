@@ -55,6 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **AGENTS.md / .gitignore:** Updated conventions (`.ocd-venv` container-only,
   `test/`, `<branch>-dev.md` logs); corrected the CI claim; gitignore claim now
   references `.gitignore`. Added D5 entries to `.gitignore`.
+- **publish.sh / publish.ps1:** Migrated PyPI build/publish from `python -m build`
+  + `python -m twine` to `uv build` + `uv publish` (eliminates the `build`/`twine`
+  package dependencies). Tokens are extracted from `~/.pypirc` and passed via
+  `UV_PUBLISH_TOKEN`; TestPyPI uses `--publish-url https://test.pypi.org/legacy/`.
+  `publish.sh` refuses to run inside the Docker container (agents are not allowed
+  to publish).
 
 ## [0.24.0] - 2026-10-30
 
