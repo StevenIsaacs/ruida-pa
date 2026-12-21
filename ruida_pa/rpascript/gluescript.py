@@ -687,9 +687,12 @@ class GlueScript:
 
         All authoring methods route their transcript writes through this
         helper so the multi-line wrapping policy is applied uniformly (see
-        ``_format_gluescript_call``).
+        ``_format_gluescript_call``). Arguments are normalized so their
+        ``repr`` is parseable by ``ast.literal_eval`` (see
+        ``_normalize_literal``).
         """
-        self.gluescript.extend(self._format_gluescript_call(name, *args))
+        normalized = tuple(_normalize_literal(a) for a in args)
+        self.gluescript.extend(self._format_gluescript_call(name, *normalized))
 
     # ------------------------------------------------------------------ #
     #  Phase 1: Foundation
