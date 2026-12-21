@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CI import:** `.github/workflows/release.yml` now imports `GlueScript` from
   `ruida_pa.rpascript.gluescript` (moved from `rd_gluescript`), fixing the
   `ModuleNotFoundError` in the "Verify library imports" step.
+- **GlueScript transcript serialization:** Added `_normalize_literal` helper and
+  wired it into `_record` (the sole transcript write path) so transcript
+  arguments with non-literal reprs (e.g. numpy scalars such as `np.float64`)
+  serialize to plain Python literals parseable by `ast.literal_eval`, fixing
+  the `Failed to parse gluescript line` error at re-stage.
 
 ### Changed
 

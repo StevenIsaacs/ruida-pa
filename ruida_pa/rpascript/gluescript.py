@@ -11,6 +11,7 @@ import ast
 import functools
 import logging
 import math
+import numbers
 import re
 import shlex
 from typing import Any, Callable, Iterable
@@ -182,6 +183,38 @@ def _join_continuation_lines(lines: Iterable[str]) -> list[str]:
     if parts:
         logical_lines.append(" ".join(parts))
     return logical_lines
+
+
+def _normalize_literal(value: Any) -> Any:
+    """Normalize a transcript argument so ``repr(value)`` is parseable by
+    ``ast.literal_eval``.
+
+    Consuming apps may pass objects whose ``repr`` is not a Python
+    literal (e.g. numpy scalars, whose ``repr`` is ``np.float64(...)``).
+    This converts them to plain Python literals via the stdlib ``numbers``
+    ABCs — no numpy import needed. Containers recurse so nested values
+    are normalized too. ``bool`` is checked before ``numbers.Integral``
+    because ``bool`` is an ``int`` subclass and ``int(True)`` would
+    destroy ``True``.
+    """
+    if value is None or isinstance(value, (bool, str, bytes)):
+        return value
+    if isinstance(value, list):
+        return [_normalize_literal(x) for x in value]
+    if isinstance(value, tuple):
+        return tuple(_normalize_literal(x) for x in value)
+    if isinstance(value, dict):
+        return {k: _normalize_literal(x) for k, x in value.items()}
+    if isinstance(value, numbers.Integral):
+        return int(value)
+    if isinstance(value, numbers.Real):
+        return float(value)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"gluescript argument cannot be serialized as a literal: {value!r}"
+        ) from None
 
 
 class GlueScript:
@@ -654,9 +687,12 @@ class GlueScript:
 
         All authoring methods route their transcript writes through this
         helper so the multi-line wrapping policy is applied uniformly (see
-        ``_format_gluescript_call``).
+        ``_format_gluescript_call``). Arguments are normalized so their
+        ``repr`` is parseable by ``ast.literal_eval`` (see
+        ``_normalize_literal``).
         """
-        self.gluescript.extend(self._format_gluescript_call(name, *args))
+        normalized = tuple(_normalize_literal(a) for a in args)
+        self.gluescript.extend(self._format_gluescript_call(name, *normalized))
 
     # ------------------------------------------------------------------ #
     #  Phase 1: Foundation
