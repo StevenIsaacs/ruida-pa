@@ -9,7 +9,7 @@ description = "RPA Protocol Analyzer - Parse and decode Ruida protocol packets"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = "==3.14.6"
+requires-python = ">=3.13"
 authors = [
     {name = "Ruida Protocol Analyzer Contributors"}
 ]
