@@ -9,9 +9,7 @@ from ruida_pa.rpalib.rpa_emitter import RpaEmitter
 from ruida_pa.protocols.ruida.ruida_parser import RdParser
 from ruida_pa.rpalib.rd_binary_reader import RdBinaryStream
 from ruida_pa.rpascript.interpreter import ScriptParser
-from ruida_pa.rpascript.encoding import encode_command
-from ruida_pa.rpalib.ruida_transcoder import RdEncoder
-from ruida_pa.rpalib.rpa_swizzler import RpaSwizzler
+from ruida_pa.rpascript.rd_export import _encode_rd_commands
 
 # Graceful Bokeh import: BokehApp is None if Bokeh not installed.
 try:
@@ -215,44 +213,21 @@ def _write_rd(commands, mnemonic_map, mt_map, rd_path, magic):
 
     Returns a summary string on success, or None on error.
     """
-    enc = RdEncoder()
-    raw = bytearray()
-    for cmd in commands:
-        cmd_type = cmd.get("type")
-        if cmd_type in ("new_packet", "SESSION_START", "SESSION_END"):
-            continue
-        mnemonic = cmd.get("mnemonic")
-        if not mnemonic:
-            continue
-        if mnemonic.startswith("GET_"):
-            continue
-        try:
-            cmd_bytes = encode_command(cmd, mnemonic_map, mt_map, enc)
-        except (ValueError, TypeError) as e:
-            print(
-                f"Encoding failed for command '{mnemonic}' "
-                f"(params={cmd.get('params', [])!r}): {e}",
-                file=sys.stderr,
-            )
-            return None
-        raw.extend(cmd_bytes)
-
-    if not raw:
-        print("No encodable commands.", file=sys.stderr)
+    try:
+        payload = _encode_rd_commands(commands, mnemonic_map, mt_map, magic)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
         return None
-
-    swizzler = RpaSwizzler(magic=magic)
-    swizzled = swizzler.swizzle(raw)
 
     try:
         with open(rd_path, "wb") as f:
-            f.write(b"RDWORKV" + b"\x00" * 3)
-            f.write(swizzled)
+            f.write(payload)
     except OSError as e:
         print(f"Error writing {rd_path}: {e}", file=sys.stderr)
         return None
 
-    return f"Wrote {len(raw)} bytes ({len(swizzled)} swizzled) to {rd_path}"
+    length = len(payload) - 10
+    return f"Wrote {length} bytes ({length} swizzled) to {rd_path}"
 
 
 def main():
