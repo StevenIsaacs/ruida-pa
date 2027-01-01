@@ -52,7 +52,6 @@ from ruida_pa.protocols.ruida.ruida_analyzer import RuidaProtocolAnalyzer
 from ruida_pa.protocols.ruida.ruida_parser import RdParser
 from ruida_pa.rpalib.rd_binary_reader import RdBinaryStream
 from ruida_pa.rpascript.generator import ScriptGenerator
-from ruida_pa.rpalib.rpa_swizzler import RpaSwizzler
 
 from rich.highlighter import ReprHighlighter
 from rich.segment import Segment
@@ -74,6 +73,10 @@ from textual.widgets import Header, Input, RichLog, Static, TextArea
 from ruida_pa.rpalib.ruida_transcoder import RdDecoder, RdEncoder
 from ruida_pa.rpascript.encoding import encode_command, is_resolvable_address, parse_value
 from ruida_pa.rpascript.interpreter import ScriptParser, reconstruct_script_line
+from ruida_pa.rpascript.rd_export import (
+    _NoEncodableCommandsError,
+    _encode_rd_commands,
+)
 from ruida_pa.ruidadriver.rd_status import RdStatusEvent
 from ruida_pa.ruidadriver.rd_transport import _resolve_network_host, parse_network_protocol
 from ruida_pa.ruidadriver.ruida_driver import RdDriver, StatusDict
@@ -2353,37 +2356,16 @@ class TuiAdapter(App):
             self._log_error("No commands found in script.")
             return None
 
-        enc = RdEncoder()
-        raw = bytearray()
-        for cmd in parsed:
-            cmd_type = cmd.get("type")
-            if cmd_type in ("new_packet", "SESSION_START", "SESSION_END"):
-                continue
-            mnemonic = cmd.get("mnemonic")
-            if not mnemonic:
-                continue
-            # Skip read-only query commands (GET_SETTING, GET_UNKNOWN) — they
-            # have no place in a write-only .rd binary export.
-            if mnemonic.startswith("GET_"):
-                continue
-            try:
-                cmd_bytes = encode_command(
-                    cmd, self._parser.mnemonic_map, self._parser._mt_map, enc
-                )
-            except (ValueError, TypeError) as e:
-                self._log_error(
-                    f"Encoding failed for command '{mnemonic}' "
-                    f"(params={cmd.get('params', [])!r}): {e}"
-                )
-                return None
-            raw.extend(cmd_bytes)
-
-        if not raw:
+        try:
+            return _encode_rd_commands(
+                parsed, self._parser.mnemonic_map, self._parser.mt_map, magic
+            )
+        except _NoEncodableCommandsError:
             self._log_error("No encodable commands in script.")
             return None
-
-        swizzled = RpaSwizzler(magic=magic).swizzle(raw)
-        return b"RDWORKV" + b"\x00" * 3 + swizzled
+        except ValueError as e:
+            self._log_error(str(e))
+            return None
 
     def _cmd_export(self, args: str) -> None:
         """Export the loaded script as an .rd binary file.

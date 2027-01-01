@@ -26,6 +26,30 @@ Application adapters should build laser jobs with the high-level GlueScript API
 low-level `rpascript`. GlueScript simultaneously generates a high-level transcript
 (persisted to `.cglu` files) and the low-level `rpascript` that the controller executes.
 
+For offline RD export, `encode_rd` converts a staged job's `rpascript` into
+file bytes without opening a controller connection:
+
+```python
+from ruida_pa.rpascript.rd_export import encode_rd
+from ruida_pa.ruidadriver.rd_gluescript import GlueScript
+
+job = GlueScript()
+job.stage_gluescript([
+    "declare_job('Example', 'MACHINE')",
+    "declare_layer('Cut', '#ff0000')",
+    "move_xy_to(1, 2)",
+    "cut_xy_to(3, 4)",
+    "end_job()",
+])
+rd_bytes = encode_rd(job.rpascript)
+```
+
+The script must contain one `START_JOB` and end with `END_JOB` and `EOF`.
+Packet boundaries are ignored; controller queries and session/server
+directives are rejected. The file checksum is calculated automatically,
+replacing any supplied `END_JOB` value. Invalid input raises `ValueError`.
+The optional `magic` argument defaults to `0x88`.
+
 ### Prerequisites
 
 - Python 3.10+
